@@ -287,6 +287,9 @@ ui-pane.eventSheetViewPane#eventSheetView<N>
 - ✅ Blob downloads (`<a download>`) save to the user's Downloads folder; `showSaveFilePicker` / `showDirectoryPicker` exist (File System Access available for "save to folder").
 - ✅ Remote event ops and drift repair apply correctly in a **background (unfocused) editor window** (synthetic paste doesn't need document focus). A paste failed only while Construct still believed a dialog was open (a `#crashReportDialog` closed with `dialog.close()` instead of its button leaves the editor's input state broken: always close Construct dialogs with their own buttons).
 - 🧪 While the editor loads, `#userAccountName`/`#userLicenseType` can briefly read as a non-guest account before settling on "Guest" (a guest hello sent early was accepted as signed in). Never trust the first reading: re-check later (the core rejoins when it changes).
+- ✅ **Trusted input through CDP (`Input.dispatchMouseEvent`) on the layout view is safe**: a press-drag-release on empty layout space made a normal box selection, no crash. The crash rule applies to synthetic **DOM** events (`dispatchEvent`) only.
+- ✅ The toolbar's **"Preview layout"** control is a `div[title="Preview layout"]` inside `ui-toolbar-split-button` (r506.4); a synthetic click on it starts a preview, as does a synthetic `F5` keydown replayed after the real one was blocked. Construct reuses an existing preview window.
+- ✅ Construct draws the layout box selection (marquee) inside the WebGL canvas; there is no DOM for it.
 - 🧪 macOS (WKWebView): untested. Watch for the runtime treating Tauri's `window.webkit.messageHandlers` like its own macOS export wrapper (same failure as above), synthetic `ClipboardEvent` with `clipboardData`, and File System Access (not in Safari: Construct falls back to downloads).
 
 ## 10. Licensing and policy notes

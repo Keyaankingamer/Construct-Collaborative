@@ -85,6 +85,12 @@ Overlay container absolutely positioned over `.layoutViewCanvasWrap`, `pointer-e
 - **Live drag**: instances move smoothly (remote transforms interpolated over 50–80 ms); a dashed outline while the remote pointer is down.
 - **Conflict hint**: if you start dragging something a remote user is dragging, show an inline balloon "Sam is moving this". Last writer wins.
 
+### Live box selection (D22)
+While a collaborator drags a selection box, others see a 1 px dashed rectangle in that person's colour with a 14 % tint, exactly over the same layout area; it disappears when they release.
+
+### Sync before preview (D21)
+A blue banner "Syncing everyone's changes before the preview…" for the 0.1–6 s the sync takes; afterwards a yellow toast only if something couldn't be synced ("Previewing, but not fully synced: Sam didn't answer.").
+
 ## 6. Event sheet view
 Overlay container inside `ui-body.eventSheetView`, which scrolls with the content (positions computed from row rects).
 

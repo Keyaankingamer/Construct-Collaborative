@@ -36,12 +36,13 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 | Top bar in Construct | Everyone's avatar in their colour, and the **Live · N** pill. Click an avatar to **follow** them (your view follows their tabs; press **Esc** to stop). Click the pill for the room panel: who's where, **Resync this sheet**, **Collab window**, **Leave room**. |
 | Project bar and tabs | Coloured dots on the layouts and event sheets people have open (filled = looking at it now). A 🔒 badge on objects whose images someone is editing. |
 | Event sheets | Live cursors and coloured highlights on the events others select. A "Sam is adding a condition •••" bubble while they're in the Add condition/action dialogs, with a live preview of the event they're building. Their changes appear on your sheet as soon as they're made, with a brief colour flash. |
-| Layouts | Live cursors and coloured boxes around the objects others select. Moved, resized and rotated objects update for everyone. New objects appear for everyone. |
+| Layouts | Live cursors, coloured boxes around the objects others select, and their selection box while they drag one. Moved, resized and rotated objects update for everyone. New objects appear for everyone. |
 | Images | Only one person at a time can edit an object's images. If someone else is, the editor closes with a banner; click **Notify me when free**. When they finish, the new images and animations are copied to everyone. |
 | Construct Collab window | Your profile, hosting details, and a status card: is Construct open and signed in, is the addon working, and the room connection. |
 
 ## Things to know
-- **Event changes to sheets you don't have open** wait and are applied when you open that sheet (a banner tells you). Before you **preview (F5)**, you'll get a warning if any are still waiting.
+- **Event changes to sheets you don't have open** wait and are applied when you open that sheet (a banner tells you).
+- **Previewing syncs everyone first.** When you press **F5** or the **Preview** button while in a room, Construct Collab collects everyone's latest changes, applies them (briefly opening sheets that had changes waiting), puts you back where you were, then starts the preview. It takes a second or two; if someone doesn't answer in time you'll see a note.
 - **Out-of-sync sheets fix themselves:** if your copy of a sheet differs from others', the host's copy is sent to everyone within a few seconds. You can also click **Resync this sheet** in the room panel.
 - **Deleting objects in a layout:** Construct doesn't let addons delete objects, so when someone deletes one, it gets a red **✕ Deleted by …** box on your screen. Select it and press **Delete**.
 - **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts doesn't sync live yet.** Others get a banner. The person who made the change should save and share the project, and everyone reloads it.

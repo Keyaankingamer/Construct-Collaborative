@@ -31,7 +31,7 @@ export const SEL = {
   // "Object types", "Families", …) are the direct children of the project item and are skipped.
   treeStructKinds: ["layout", "eventSheet", "objectType", "family", "timeline", "flowchart"],
 
-  // --- preview (🧪 UNVERIFIED: the toolbar preview button; F5 is the documented shortcut) ---
+  // --- preview: toolbar "Preview layout" (✅ div[title="Preview layout"] in ui-toolbar-split-button, r506.4); "Debug…" titles 🧪 ---
   previewControl: '[title^="Preview"], [aria-label^="Preview"], [title^="Debug"], [aria-label^="Debug"]',
 
   // --- panes ---
