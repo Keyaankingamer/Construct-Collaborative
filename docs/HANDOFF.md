@@ -36,13 +36,16 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
 | Addon bridge | Install/restart and SDK access with the object in a project were verified during previous two-copy layout testing. Built-in property sync is verified. Image APIs, macOS and clean-machine bundling remain unverified. |
 | Image locks | 🟨 Written (+ "Notify me when free", late-join replay); animations-editor detection selectors are **guesses** (S9) |
-| Layout sync | Previous sessions verified two-way moves/selections and plugin property edits. 0.3.2 adds named layer tracking/drift repair and a guarded Instances Bar delete attempt with D13 marker fallback. Tracker/adapter tests pass; expanded UI paths need live verification. |
+| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). |
+| Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ❌ **Tilemaps:** capture switched off (D34); next route is the Tilemap bar's ZIP/TMX export/import |
 | Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
 | Owner test round 1 (2026-11-18) | Fixed: **layout sync never sent anything** when the project contained a single-global object, e.g. our own Construct Collab object (`GetAllInstances` throws; now skipped, and layout-loop errors are no longer silent); selection boxes now use the zoom readout exactly; preview robustness (only waits for members that answer, says so if no preview opened); chosen colour clashes explained; presence dots only for the doc people are in. Added D23 project sharing, D24, D25. All verified with two app copies |
 | Owner test round 2 (2026-11-18) | Fixed and previously verified: colour changes, exact selection boxes, settings lock, plugin properties, in-place event variable/group edits, resync freezes and big-sheet lag. Its open settings question is superseded by D30-D33; behavior/effect add/remove and tilemaps remain open. |
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**Round 3 live verification (2026-11-19, 0.3.3):** see the handoff log. Everything in round 3 except tilemaps now works between two copies; 119 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.3_x64-setup.exe`.
 
 **Round 3 continuation (2026-11-18):** implementation/checks complete for ordered settings replay/retry, recorded variable renames, settings-aware preview/project replacement, named layer tracking and layer-drift repair, and a guarded remote-delete attempt with marker fallback. **98 tests pass; 3 server integration tests are blocked by sandbox localhost `EACCES`; lint/typecheck pass.** No new live UI verification (CDP blocked; desktop control failed to attach). Previous session's verified Tags / variable add remain the only live evidence. Final Windows 0.3.2 release executable compiled successfully with the rename-swap review fix (1m 35s), and is available at dist/Construct-Collab-0.3.2.exe. NSIS installer packaging is blocked: the build needs nsis-3.13.zip from GitHub, and DNS/network access fails. The existing 0.3.1 installer is unchanged. **Still open:** behavior/effect add/remove, tilemap painting, and two-copy UI verification of the expanded paths.
 
@@ -106,6 +109,10 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned
 | D32 | **Extends D13:** attempt delete through the Instances Bar after validating UID/layout/type and single selection; confirm SDK removal, else retain the marker | Adapter tests pass; **real Construct Delete handler unverified** | Assume success |
 | D33 | Layer moves use named `inst.layer` operations from SDK polling and snapshot reconciliation; receiver resolves the local properties-bar option and confirms the SDK layer | Covers moves made outside the properties panel and avoids sharing local option indexes; model tests pass, dropdown unverified live | Rely only on trusted properties-panel change events |
 
+| D34 | **Tilemap capture off.** Live test: a selected Tilemap puts nothing on the layout clipboard (r506.4), so the copy/paste swap in `experimental/tilemap*` can never work; it only showed a false "could not be shared" banner and ran a synthetic copy on every click. Code kept, capture timer disabled. Next route: Tilemap bar "Save tilemap to ZIP file" (capture the download) → "Load tilemap from TMX file" on the receiver | Live evidence | Keep the clipboard route on |
+| D35 | **Supersedes D32's delete mechanism:** remote deletes use the Instances Bar *item's context menu* Delete, never a Delete key; an unexpected confirmation dialog is cancelled and counts as failure (D13 marker stays). Same eraser for any future instance swap | Live test: a synthetic Delete key went to the last active pane and Construct asked to delete a whole layer | Delete key at the bar (D32) |
+| D36 | **Settings replay retries before pausing:** `ReplayQueue(4, 1000)` retries a failed head with back-off (~10 s) before showing Retry; it waits (≤3 s) for the Instances Bar to list the target. "Busy" means typing/choosing in a control, not a focused link; the settings lock likewise | Live: first replay ran before the bar was populated; a focused "Effects" link stalled the queue and held the lock forever | Pause on first failure |
+
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
 ## 6. Setup
@@ -158,16 +165,18 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 ### Next session (start here): owner test checklist
 
 - [x] Implement behavior/effect add/remove despite unavailable live UI, as explicitly requested; isolate and mark untested code. Four model/protocol tests and typecheck pass.
-- [ ] Implement and mark tilemap clipboard replacement, then test the new paths live using `docs/UNVERIFIED-UI.md`.
+- [x] Test the new paths live using `docs/UNVERIFIED-UI.md` (2026-11-19): behaviors/effects work after selector fixes; tilemap clipboard replacement **cannot work** (D34).
+- [ ] Tilemap sync via the Tilemap bar's ZIP export / TMX import (D34).
 
 **Round 3 continuation checklist (update after each completed task):**
 - [x] Fix settings replay ordering/failure retention; distinguish observed variable renames from delete + add. Eight regression tests pass; live verification pending.
 - [x] Include settings replay in sync-before-preview and clear stale settings on project replacement. Typecheck/lint pass; live verification pending.
 - [x] Implement guarded remote deletion through the Instances Bar with target validation and marker fallback. Seven adapter tests pass; **live deletion remains unverified**.
 - [x] Track layer changes as named `inst.layer` operations, suppress echoes, and repair layer-only snapshot drift. Three regression tests pass; **properties-bar application unverified live**.
-- [ ] Verify layer edits, variable values/edit/delete/rename, behavior/effect add/remove, and tilemaps in two copies.
+- [x] Verify layer edits, variable values/edit/delete/rename, behavior/effect add/remove in two copies (2026-11-19). Tilemaps: see D34.
 - [x] Update user/developer docs and version to 0.3.2; compile optimized Windows executable. TS build, lint/typecheck and 98 non-network tests pass; final executable rebuild succeeded.
-- [ ] Package 0.3.2 NSIS installer: **blocked** downloading nsis-3.13.zip from GitHub (DNS/network error 11001). Existing `dist/Construct Collab_0.3.1_x64-setup.exe` is unchanged and lacks round 3.
+- [x] Package an NSIS installer: 0.3.3 built 2026-11-19 (supersedes the 0.3.2 attempt below).
+- [ ] ~~Package 0.3.2 NSIS installer~~: was **blocked** downloading nsis-3.13.zip from GitHub (DNS/network error 11001). Existing `dist/Construct Collab_0.3.1_x64-setup.exe` is unchanged and lacks round 3.
 
 The app is built and verified on one Windows PC with two copies. These need real accounts, a second PC, a project with the addon object, and a Mac. Fix whatever fails, then update RESEARCH/HANDOFF.
 0. **Round 2 fixes**: change colour while in a room (no leave/join; taken colours greyed); selection boxes on a zoomed/scrolled layout; lock: one person types in an object's properties, the other's properties bar is hatched; plugin property values (e.g. Text size) sync; edit a variable's value and rename a group (no "Score2"); Resync this sheet on a big sheet (should take ~1 s); big-sheet responsiveness.
@@ -269,6 +278,20 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Review + live verification of round 3 (Claude Opus 5.5), v0.3.3
+- **Reviewed** the other session's round-3 code (committed as received in `9fd6b31`). Structure is sound (ordered queue, rename metadata, fail-closed adapters). Then tested every path live with two app copies (`tools/e2e-two-apps.sh` + `e2e-layout-scene.sh`, driven over CDP). Findings and fixes, all re-verified live:
+  - ❗ **Data loss:** on dialog close the sender re-read the Instance variables (and Behaviors/Effects) table, which Construct had already emptied, and would have published "no variables" → every other copy deletes them all. Now uses the last list seen while open, refreshed on every pointerdown/keydown inside the dialog (capture phase, before the close handler).
+  - ❗ **Remote delete pressed Delete on the wrong pane:** Construct asked to delete a whole layer. Now uses the Instances Bar item's own context-menu Delete; a confirmation is cancelled (D35).
+  - Behaviors/Effects: the table's header row was read as a component called "Name"; selectors now taken from the real DOM (RESEARCH "Round 3 live verification").
+  - The settings lock and the replay "busy" check treated a focused link in the properties bar as editing: the lock was held forever and the queue stalled (D36).
+  - The first layer replay failed before the hidden Instances Bar had populated and paused for Retry; the queue now waits/retries with back-off (D36).
+  - The dialog MutationObserver ran on every DOM insertion (event-sheet rows on big sheets); now only `open` attributes and top-level dialogs.
+  - Tilemap clipboard route is impossible (a selected tilemap copies nothing); capture switched off so it stops showing a false banner (D34).
+  - Stale "updated copy is on its way" banner cleared when the host's copy is offered.
+  - Replays don't reselect a type that's already showing (a project-bar label once read "."; cause unknown).
+- **Verified live (two copies):** ivar add (incl. close right after OK), rename, delete, per-instance value; layer move; remote delete; behavior add/remove; effect add. 119 tests, lint, typecheck pass. Debug handles `window.__constructCollab.layout/props` added for the harness.
+- **Next:** tilemap sync through the Tilemap bar's "Save tilemap to ZIP file" → "Load tilemap from TMX file" (capture the download like project sharing; inspect the ZIP; feed a `File` to the load input). Effects reorder ("Move up" isn't in the row menu: check how Construct reorders effects). Then owner retest.
 
 ### 2026-11-18 - Untested UI implementation requested by owner
 - **Scope change:** owner explicitly requested implementing behavior/effect add/remove and tilemaps without waiting for live testing, with easily distinguishable code and an explicit test handoff. New files use `UNVERIFIED_UI` headers under `core/src/features/experimental/`; new assumed selectors are isolated in `UNVERIFIED_SEL`. These adapters are wired on by default, not hidden stubs.

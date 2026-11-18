@@ -43,7 +43,7 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 | Construct Collab window | Your profile, hosting details, and a status card: is Construct open and signed in, is the addon working, and the room connection. |
 
 ## Things to know
-**0.3.2 testing status:** Tags and adding an instance variable have been tested with two copies. Layer changes, variable values/edit/delete/rename, behavior/effect settings, and the new deletion attempt are implemented but still need live verification. Adding/removing behaviors or effects and tilemap painting are not implemented yet.
+**Object settings (0.3.3):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone. **Tilemap painting doesn't sync yet**: after painting, have the host share the project again.
 
 - **Event changes to sheets you don't have open** wait and are applied when you open that sheet (a banner tells you).
 - **Previewing syncs everyone first.** When you press **F5**, the **Preview** button, or choose **Menu → Project → Preview** while in a room, Construct Collab collects everyone's latest changes, applies them (briefly opening sheets that had changes waiting), puts you back where you were, then starts the preview. It takes a second or two; if someone doesn't answer in time you'll see a note.

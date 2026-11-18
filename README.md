@@ -8,11 +8,11 @@ Live collaboration for the **Construct 3** editor, in the spirit of Roblox Studi
 
 It's **one small desktop app** for Windows and macOS (Tauri, ~10 MB). The app opens Construct in its own window with collaboration built in, hosts or joins rooms with one click, and installs its Construct addon for you. Users: see the [user guide](docs/USER-GUIDE.md).
 
-> Status: **v0.3, in owner testing** (round 1 feedback fixed: layout sync, project sharing, previews, smoother event sync). Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves and selections, addon install, preview and the crash guard. Image sync and the macOS build are written but not yet tested on a real setup.
+> Status: **v0.3.3, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), addon install, preview and the crash guard. Tilemap painting doesn't sync yet. Image sync and the macOS build are written but not yet tested on a real setup.
 
 ## Quick start (developers)
 
-**0.3.2 owner-test build:** includes live settings/variable replay, ordered retries, settings-aware preview, named layer tracking/drift repair, and a validated Instances Bar delete attempt with marker fallback. Tags and adding a variable were verified live in the previous session; the expanded UI paths still need two-copy verification. Behavior/effect add/remove and tilemap painting remain open. See [the handoff](docs/HANDOFF.md) for the precise validation boundary.
+**0.3.3 owner-test build:** round 3 (live object settings, layer moves, remote deletes, behaviors/effects) reviewed and verified live with two copies. Tilemaps remain open (see [the handoff](docs/HANDOFF.md), D34).
 
 Needs Node 20+, Rust (stable) and, on Windows, the Visual Studio C++ build tools.
 ```bash
