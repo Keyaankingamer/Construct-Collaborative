@@ -73,6 +73,11 @@ export const SEL = {
   dlgPickObject: "dialog#pickACObjectDialog", // "Add condition" / "Add action"
   dlgPickAce: "dialog#pickActionConditionDialog", // "Add 'System' condition"
   dlgParams: "dialog#parametersDialog", // "Parameters for System: Is between angles"
+  // Dialogs that edit an existing row or add one next to it. Verified r506.4: editEventGroupDialog
+  // ("Add group"/"Edit group"), editEventVariableDialog ("Add global variable"). Functions, custom
+  // actions and includes are matched by id/caption (🧪 not seen yet).
+  dlgRowEdit: "dialog#editEventGroupDialog, dialog#editEventVariableDialog, dialog[id*='unction' i], dialog[id*='ustomAction' i], dialog[id*='omment' i]",
+  dlgRowEditCaption: /^(add|edit)\s+(group|global variable|local variable|static variable|variable|function|custom action|comment|parameter|include)/i,
   dlgCaption: "ui-dialog-caption",
   paramControl: ".expressionParameterControl",
 

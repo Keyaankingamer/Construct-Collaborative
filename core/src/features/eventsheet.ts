@@ -57,6 +57,7 @@ export class EventSheetSync {
     every(1000, () => this.driftCheck());
     this.installDialogWatch();
     this.installRowLockGuard();
+    this.installDragWatch();
     client.on("lock", (key, holder) => {
       if (key === this.myRowLock && holder && holder !== client.sessionId) this.kickOutOfRow(holder);
     });
@@ -87,7 +88,7 @@ export class EventSheetSync {
       const st = this.sheets.get(name);
       if (!st || st.root !== root) {
         st?.observer.disconnect();
-        const obs = new MutationObserver(debounce(() => this.onMutation(name), 180));
+        const obs = new MutationObserver(debounce(() => this.onMutation(name), 120));
         obs.observe(root, { childList: true, subtree: true, characterData: true });
         this.sheets.set(name, { tree: parseContainer(root), observer: obs, root });
         log("tracking sheet", name);
@@ -247,14 +248,17 @@ export class EventSheetSync {
       return true;
     };
 
+    // Everything below runs within one task: Construct applies pastes and deletes synchronously
+    // (verified r506.4), so the browser only ever paints the final result (no flicker of a
+    // half-applied change, e.g. both the old and new version of an edited event).
     if (op.k === "ev.sheetReplace") {
-      // delete every root row, then paste
-      for (let guard = 0; guard < 10000; guard++) {
+      // select every root row (click the first, shift-click the last), delete once, then paste
+      for (let guard = 0; guard < 50; guard++) {
         const t = tree();
         if (!t.length) break;
-        select(t[t.length - 1]);
+        select(t[0]);
+        if (t.length > 1) synthClick(t[t.length - 1].target, { shiftKey: true });
         synthKey(body, "Delete", "Delete", 46);
-        await sleep(0);
       }
       synthKey(body, "Escape", "Escape", 27);
       // Pasting an empty item list throws inside Construct ("array is empty", verified r506.4).
@@ -270,19 +274,19 @@ export class EventSheetSync {
         const sib = childrenAt(tree(), parentPath);
         if (!sib || !select(sib[idx] ?? null)) return false;
         synthKey(body, "Delete", "Delete", 46);
-        await sleep(0);
       }
       return true;
     }
 
     if (op.k === "ev.replace") {
-      // paste new version after the old one, then delete the old one
+      // paste the new version after the old one, then delete the old one (same task: no flicker)
       const sib = childrenAt(tree(), parentPath);
-      if (!sib || !select(sib[idx] ?? null)) return false;
+      const old = sib?.[idx] ?? null;
+      if (!old || !select(old)) return false;
       if (!synthPaste(body, clip(op.items))) return false;
-      await sleep(0);
-      const sib2 = childrenAt(tree(), parentPath);
-      if (!sib2 || !select(sib2[idx] ?? null)) return false;
+      // the old row's element survives the paste (verified r506.4); re-find it if it didn't
+      const again = old.target.isConnected ? old : (childrenAt(tree(), parentPath)?.[idx] ?? null);
+      if (!select(again)) return false;
       synthKey(body, "Delete", "Delete", 46);
       return true;
     }
@@ -297,12 +301,10 @@ export class EventSheetSync {
     if (sib.length > 0) {
       // index 0: paste after the first row, then move the original first row after the new rows
       if (!select(sib[0]) || !synthPaste(body, clip(op.items))) return false;
-      await sleep(0);
       const s2 = childrenAt(tree(), parentPath)!;
       select(s2[0]);
       const cut = synthCopy(body, "cut");
       if (!cut) return false;
-      await sleep(0);
       const s3 = childrenAt(tree(), parentPath)!;
       select(s3[op.items.length - 1]);
       return synthPaste(body, cut);
@@ -319,7 +321,6 @@ export class EventSheetSync {
     if (!j?.items?.[0]) return false;
     j.items[0].children = [...(j.items[0].children ?? []), ...op.items];
     if (!synthPaste(body, JSON.stringify(j))) return false;
-    await sleep(0);
     if (!select(nodeAt(tree(), parentPath))) return false;
     synthKey(body, "Delete", "Delete", 46);
     return true;
@@ -380,6 +381,9 @@ export class EventSheetSync {
     document.addEventListener("input", (e) => {
       if ((e.target as Element).closest?.(SEL.dlgParams)) update();
     }, true);
+    // inline editing (e.g. a comment's text) shows up as focus moving into the sheet
+    document.addEventListener("focusin", update, true);
+    document.addEventListener("focusout", () => setTimeout(update, 0), true);
   }
 
   private caption(d: Element) {
@@ -394,8 +398,17 @@ export class EventSheetSync {
     const pick = openVis(SEL.dlgPickObject);
     const ace = openVis(SEL.dlgPickAce);
     const params = openVis(SEL.dlgParams);
+    // Editing a group / variable / function / comment… (dialog), or typing inline in the sheet.
+    let rowEdit: Element | null = null;
+    for (const d of document.querySelectorAll("dialog[open]")) {
+      if (!isShown(d) || d === pick || d === ace || d === params) continue;
+      if (d.matches(SEL.dlgRowEdit) || SEL.dlgRowEditCaption.test(this.caption(d))) rowEdit = d;
+    }
+    const act = document.activeElement as HTMLElement | null;
+    const inline =
+      !rowEdit && act && act !== document.body && act.closest(SEL.eventSheetRoot) && (act.isContentEditable || /^(INPUT|TEXTAREA)$/.test(act.tagName)) ? act : null;
     const doc = getActiveDoc();
-    if (!pick && !ace && !params) {
+    if (!pick && !ace && !params && !rowEdit && !inline) {
       this.dialogSession = null;
       this.releaseRowLock();
       if (this.typing) {
@@ -408,7 +421,8 @@ export class EventSheetSync {
     if (!this.dialogSession || this.dialogSession.sheet !== doc.name) {
       const st = this.sheets.get(doc.name);
       const sel = st ? selectedPaths(parseContainer(st.root)) : [];
-      let mode: TypingState["mode"] = "edit";
+      let mode: TypingState["mode"] = pick || ace || params ? "edit" : "other";
+      if (rowEdit || inline) mode = "edit";
       if (pick) {
         const cap = this.caption(pick);
         mode = /action/i.test(cap) ? "action" : /condition/i.test(cap) ? "condition" : "other";
@@ -426,7 +440,13 @@ export class EventSheetSync {
       }
     }
     const s = this.dialogSession;
-    const t: TypingState = { sheet: s.sheet, anchor: s.anchor, mode: s.mode, stage: params ? "params" : ace ? "ace" : "object" };
+    const t: TypingState = { sheet: s.sheet, anchor: s.anchor, mode: s.mode, stage: params ? "params" : ace ? "ace" : pick ? "object" : "edit" };
+    if (t.stage === "edit") {
+      const cap = rowEdit ? this.caption(rowEdit) : "";
+      const m = SEL.dlgRowEditCaption.exec(cap);
+      const row = s.anchor ? nodeAt(parseContainer(this.sheets.get(s.sheet)?.root ?? document.body), s.anchor) : null;
+      t.what = (m ? m[2] : row?.kind === "block" ? "event" : row?.kind)?.toLowerCase() ?? "event";
+    }
     if (ace && !params) {
       const m = /'(.+)'/.exec(this.caption(ace));
       if (m) t.objectName = m[1];
@@ -456,7 +476,7 @@ export class EventSheetSync {
     f.style.cssText = `left:${rc.left}px;top:${rc.top}px;width:${rc.width}px;height:${rc.height}px`;
     f.style.setProperty("--c", color);
     this.ui.root.append(f);
-    setTimeout(() => f.remove(), 1500);
+    setTimeout(() => f.remove(), 900);
   }
 
   private renderLoop() {
@@ -487,6 +507,38 @@ export class EventSheetSync {
     }
   }
 
+  /**
+   * Share event rows the user is dragging to a new place: a trusted left-button press on a row,
+   * then a move of a few pixels with the button held (Construct drags the selected rows).
+   */
+  private installDragWatch() {
+    let press: { sheet: string; x: number; y: number } | null = null;
+    let sent = false;
+    const end = () => {
+      press = null;
+      if (sent) this.client.setPresence({ evDrag: null }, true);
+      sent = false;
+    };
+    document.addEventListener("pointerdown", (e) => {
+      if (!e.isTrusted || e.button !== 0 || !this.client.live) return;
+      const doc = getActiveDoc();
+      const st = doc?.kind === "eventsheet" ? this.sheets.get(doc.name) : undefined;
+      const t = e.target as Element;
+      if (!st || !doc || !st.root.contains(t) || !pathOfElement(parseContainer(st.root), t)) return;
+      press = { sheet: doc.name, x: e.clientX, y: e.clientY };
+    }, true);
+    document.addEventListener("pointermove", (e) => {
+      if (!press || sent || !(e.buttons & 1) || Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
+      const st = this.sheets.get(press.sheet);
+      const paths = st ? selectedPaths(parseContainer(st.root)) : [];
+      if (!paths.length) return;
+      sent = true;
+      this.client.setPresence({ evDrag: { sheet: press.sheet, paths } }, true);
+    }, { capture: true, passive: true });
+    for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, end, true);
+    window.addEventListener("blur", end);
+  }
+
   private drawMember(
     m: MemberState,
     sheet: string,
@@ -502,6 +554,20 @@ export class EventSheetSync {
       t.style.setProperty("--tc", textOn(color));
       return t;
     };
+    // rows being dragged to a new place
+    if (p.evDrag?.sheet === sheet) {
+      p.evDrag.paths.forEach((path, i) => {
+        const n = nodeAt(tree, path);
+        const rc = n && rowRect(n);
+        if (!rc) return;
+        const l = local(rc);
+        const box = h("div", { className: "cc-evdrag" });
+        box.style.cssText = `left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${l.hh}px`;
+        box.style.setProperty("--c", color);
+        if (i === 0) box.append(tag(`${m.user.name} is moving ${p.evDrag!.paths.length === 1 ? "this" : `${p.evDrag!.paths.length} rows`}`));
+        layer.append(box);
+      });
+    }
     // selections
     if (p.selEvents?.sheet === sheet) {
       p.selEvents.paths.forEach((path, i) => {
@@ -529,7 +595,9 @@ export class EventSheetSync {
       const verb =
         t.mode === "action" ? "is adding an action" : t.mode === "condition" ? "is adding a condition" : t.mode === "edit" ? "is editing" : "is adding";
       bubble.append(avatar(m.user.name, color));
-      if (t.stage === "params" && t.aceName) {
+      if (t.stage === "edit") {
+        bubble.append(h("span", {}, `${m.user.name} is editing ${t.what ? `this ${t.what}` : "this row"}`));
+      } else if (t.stage === "params" && t.aceName) {
         bubble.append(h("span", { className: "cc-preview" }, `${t.objectName ?? ""} ▸ ${t.aceName}${t.params?.length ? ` (${t.params.join(", ")})` : ""}`));
       } else {
         bubble.append(h("span", {}, `${m.user.name} ${verb}${t.objectName ? `: ${t.objectName}` : ""}`));
@@ -678,6 +746,14 @@ export class EventSheetSync {
     for (const sel of [SEL.dlgParams, SEL.dlgPickAce, SEL.dlgPickObject]) {
       const d = document.querySelector(`${sel}[open]`);
       if (d && isShown(d)) closeDialog(d);
+    }
+    // group / variable / function / comment edit dialogs, and inline editing in the sheet
+    for (const d of document.querySelectorAll("dialog[open]"))
+      if (isShown(d) && (d.matches(SEL.dlgRowEdit) || SEL.dlgRowEditCaption.test(this.caption(d)))) closeDialog(d);
+    const act = document.activeElement as HTMLElement | null;
+    if (act?.closest(SEL.eventSheetRoot) && (act.isContentEditable || /^(INPUT|TEXTAREA)$/.test(act.tagName))) {
+      act.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      act.blur();
     }
     const m = this.client.members.get(holderSid);
     if (Date.now() - this.lastBlockToast < 2500) return;

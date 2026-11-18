@@ -43,8 +43,9 @@ if (cmd === "eval") {
   else console.log(JSON.stringify(r.result.value, null, 2));
 } else if (cmd === "key") {
   // A real (trusted) key press, e.g.: node tools/cdp.mjs 9223 key editor.construct F5
-  const vk = { F5: 116, F6: 117, Escape: 27, Enter: 13 }[arg] ?? 0;
-  for (const type of ["rawKeyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key: arg, code: arg, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+  const vk = { F5: 116, F6: 117, Escape: 27, Enter: 13 }[arg] ?? (arg.length === 1 ? arg.toUpperCase().charCodeAt(0) : 0);
+  const code = arg.length === 1 ? `Key${arg.toUpperCase()}` : arg;
+  for (const type of ["rawKeyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key: arg, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
   console.log("pressed", arg);
 } else if (cmd === "click") {
   // A real (trusted) mouse click in the middle of the first element matching a CSS selector.

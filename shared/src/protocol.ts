@@ -43,7 +43,9 @@ export interface TypingState {
   sheet: string;
   anchor: Path | null;
   mode: "condition" | "action" | "edit" | "other";
-  stage: "object" | "ace" | "params";
+  stage: "object" | "ace" | "params" | "edit";
+  /** stage "edit": what is being edited, e.g. "group", "global variable", "comment" */
+  what?: string;
   objectName?: string;
   aceName?: string;
   params?: string[];
@@ -55,6 +57,8 @@ export interface Presence {
   cursor?: Cursor;
   /** quads: per selected instance, [tlx,tly,trx,try,brx,bry,blx,bly] in layout coordinates. */
   selLayout?: { layout: string; uids: number[]; quads?: number[][] } | null;
+  /** Event rows being dragged to a new place in an event sheet (shown to others while it lasts). */
+  evDrag?: { sheet: string; paths: Path[] } | null;
   /** Box selection being dragged on a layout (two corners, layout coordinates). */
   marquee?: { layout: string; x1: number; y1: number; x2: number; y2: number } | null;
   selEvents?: { sheet: string; paths: Path[] } | null;

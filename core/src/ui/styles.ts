@@ -88,8 +88,10 @@ export const CSS = /* css */ `
 /* ---------- event sheet overlays ---------- */
 .cc-rowsel { position: absolute; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 11%, transparent); pointer-events: none; }
 .cc-rowsel .cc-seltag { left: auto; right: 2px; top: 1px; font-size: 10px; opacity: .9; }
+.cc-evdrag { position: absolute; border: 2px dashed var(--c); border-radius: 3px; background: color-mix(in srgb, var(--c) 10%, transparent); pointer-events: none; }
+.cc-evdrag .cc-seltag { left: -2px; top: -18px; border-radius: 3px 3px 3px 0; }
 .cc-rowlock { position: absolute; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 14%, transparent) 0 6px, transparent 6px 12px); pointer-events: none; }
-.cc-flash { position: absolute; background: var(--c); opacity: .28; pointer-events: none; animation: cc-flash 1.4s ease-out forwards; }
+.cc-flash { position: absolute; background: var(--c); opacity: .2; pointer-events: none; animation: cc-flash .8s ease-out forwards; }
 @keyframes cc-flash { to { opacity: 0; } }
 .cc-typing { position: absolute; display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border-radius: 12px;
   background: var(--cc-bg-raised); color: var(--cc-fg); border: 1px solid var(--c); box-shadow: 0 2px 8px rgba(0,0,0,.3); white-space: nowrap; max-width: 70%;
