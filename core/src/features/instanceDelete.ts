@@ -1,11 +1,12 @@
 // Delete only a verified single selection, and report success only after the SDK confirms the
-// instance is gone. The adapter sends keys to the Instances Bar, never mouse events to a canvas.
+// instance is gone. The adapter uses the Instances Bar item's own context menu: a Delete *key*
+// goes to whichever pane Construct considers active (it once asked to delete a whole layer).
 export interface DeleteTarget { uid: number; layout: string; objectType: string }
 export interface DeleteAdapter {
   find(uid: number): DeleteTarget | null;
   select(uid: number): boolean;
   selected(): { uid?: number; objectType: string } | null;
-  erase(): void;
+  erase(uid: number): void | Promise<unknown>;
   wait(): Promise<void>;
 }
 
@@ -18,7 +19,7 @@ export async function deleteThroughSelection(uid: number, layout: string, adapte
     if (selected?.uid !== uid || selected.objectType !== target.objectType) return false;
     const check = adapter.find(uid);
     if (check?.layout !== layout || check.objectType !== target.objectType) return false;
-    adapter.erase();
+    await adapter.erase(uid);
     for (let i = 0; i < 5 && adapter.find(uid); i++) await adapter.wait();
     return !adapter.find(uid);
   } catch {

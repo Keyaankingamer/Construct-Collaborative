@@ -15,7 +15,7 @@ import type { UI } from "../ui/ui.js";
 import type { LayoutSync } from "./layout.js";
 import { SEL, UNVERIFIED_SEL } from "../selectors.js";
 import { clickMenuPath, getActiveDoc } from "../editor.js";
-import { drivingEditor, every, h, isShown, log, quiet, sleep, synthClick, synthKey } from "../dom.js";
+import { drivingEditor, every, h, isShown, log, quiet, sleep, synthClick } from "../dom.js";
 import { propsSubject } from "./propsLock.js";
 import { health } from "../health.js";
 import { planIvars, sameIvar } from "./ivarPlan.js";
@@ -172,6 +172,7 @@ export class PropsReplay {
       selectObjectType: (name) => this.selectObjectType(name),
       selectInstance: (uid) => this.selectInstance(uid),
       instancesBar: () => this.instancesBar(),
+      eraseInstance: (uid) => this.eraseInstance(uid),
       setLayer: (uid, layout, layer) => this.applyLayer({ k: "inst.layer", gid: this.layout.gidOf(uid), layout, layer }),
     };
     this.components = new UnverifiedComponentsReplay(client, access);
@@ -429,7 +430,7 @@ export class PropsReplay {
         },
         select: (id) => this.selectInstance(id),
         selected: propsSubject,
-        erase: () => synthKey(bar, "Delete", "Delete", 46),
+        erase: (id) => this.eraseInstance(id),
         wait: () => sleep(50),
       });
     } finally {
@@ -583,6 +584,32 @@ export class PropsReplay {
       if (m && +m[1] === uid) return wrap;
     }
     return null;
+  }
+  /** Delete one instance through its Instances Bar item's context menu. Never the Delete key:
+   * Construct sends that to whichever pane it considers active (live test: it asked to delete
+   * the whole layer from the Layers bar). Kept invisible like the other replays. */
+  private async eraseInstance(uid: number): Promise<boolean> {
+    const item = this.barItem(uid);
+    if (!item) return false;
+    const hide = h("style", {}, `${SEL.menuItem} { opacity: 0 !important; }`);
+    document.head.append(hide);
+    try {
+      if (!(await contextMenu(item, "Delete"))) return false;
+      for (let i = 0; i < 15; i++) {
+        // A confirmation means Construct is about to delete something else (a layer…): cancel it.
+        const confirm = document.querySelector(`${SEL.confirmDialog}[open]`);
+        if (confirm) {
+          (confirm.querySelector(SEL.confirmCancel) as HTMLElement | null)?.click();
+          console.warn("[CC] instance delete replay hit a confirmation and was cancelled:", (confirm as HTMLElement).innerText.slice(0, 120));
+          return false;
+        }
+        if (!getSdk()?.project.GetInstanceByUID(uid)) return true;
+        await sleep(30);
+      }
+      return false;
+    } finally {
+      hide.remove();
+    }
   }
   private barLists(uid: number): boolean {
     return !!this.barItem(uid);

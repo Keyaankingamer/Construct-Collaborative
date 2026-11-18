@@ -11,7 +11,7 @@ import type { LayoutSync } from "../layout.js";
 import { getSdk, type SdkProject, type SdkWorldInstance } from "../../sdk.js";
 import { SEL } from "../../selectors.js";
 import { findLayoutPane, getActiveDoc, getObjectTypeNames } from "../../editor.js";
-import { sleep, synthCopy, synthKey, synthPaste } from "../../dom.js";
+import { sleep, synthCopy, synthPaste } from "../../dom.js";
 import { propsSubject } from "../propsLock.js";
 import { deleteThroughSelection } from "../instanceDelete.js";
 import type { EditorAccess } from "./editorAccess.js";
@@ -146,7 +146,7 @@ export class UnverifiedTilemapReplay {
               return i ? { uid: i.GetUID(), layout: i.GetLayout()?.GetName() ?? "", objectType: i.GetObjectType().GetName() } : null;
             },
             select: (id) => this.access.selectInstance(id), selected: propsSubject,
-            erase: () => synthKey(bar, "Delete", "Delete", 46), wait: () => sleep(50),
+            erase: (id) => this.access.eraseInstance(id), wait: () => sleep(50),
           });
           if (gone) this.layout.noteReplacementDelete(uid, op.layout);
           return gone;

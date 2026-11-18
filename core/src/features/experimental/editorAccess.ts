@@ -7,4 +7,6 @@ export interface EditorAccess {
   selectInstance(uid: number): boolean;
   instancesBar(): Element | null;
   setLayer(uid: number, layout: string, layer: string): boolean;
+  /** Delete one (already selected) instance through its Instances Bar context menu. */
+  eraseInstance(uid: number): Promise<boolean>;
 }

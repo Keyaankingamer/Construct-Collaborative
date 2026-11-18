@@ -16,6 +16,9 @@ export const SEL = {
   addonInstallDialog: "dialog#addonConfirmInstallDialog[open]", // "Install Construct 3 addon" [Install] [Cancel] (r506.4)
   inputDialog: "dialog#inputDialog[open]", // text prompt, e.g. "Download a copy: Enter the name of the file…" [OK] [Cancel] (r506.4)
   confirmCheckDialog: "dialog#confirmCheckDialog[open]", // e.g. "Open second project" [Close previous project] [Open both projects] (r506.4)
+  // Generic yes/no confirmation, e.g. "Delete layer … Are you sure?" [Delete] [Cancel] (r506.4)
+  confirmDialog: "dialog#confirmDialog",
+  confirmCancel: "button.cancelConfirmButton",
   progressDialog: "dialog#progressDialog[open]", // "Opening..." while a project loads (r506.4)
   missingAddonsDialog: "dialog#missingAddonsDialog[open]", // "Missing addons … Plugin <Name> (<ID>) by <Author>" [Close] (r506.4)
   // Start page / empty editor: links that create or open a project (r506.4)
