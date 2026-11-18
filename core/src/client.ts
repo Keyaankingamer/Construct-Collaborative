@@ -102,6 +102,13 @@ export class CollabClient {
   /** The project the room's host has open (null = none shared). */
   project: ProjectInfo | null = null;
 
+  /** Change name/colour in place (no leave/rejoin). The room answers with the colour we got. */
+  updateProfile(name: string, color?: string) {
+    this.settings.name = name;
+    this.settings.color = color;
+    if (this.live) this.transport.send({ t: "profile", name, color });
+  }
+
   /** Send a message that isn't an op or presence (project sharing). */
   send(msg: ClientMsg) {
     if (this.live) this.transport.send(msg);
@@ -201,6 +208,15 @@ export class CollabClient {
         this.members.set(m.member.sessionId, m.member);
         this.emit("members");
         this.emit("notice", "info", `${m.member.user.name} joined`);
+        break;
+      case "member":
+        if (m.member.sessionId === this.sessionId) {
+          this.color = m.member.user.color;
+          this.emit("status", this.status, this.statusText);
+        } else if (this.members.has(m.member.sessionId)) {
+          this.members.set(m.member.sessionId, { ...m.member, presence: this.members.get(m.member.sessionId)!.presence });
+        }
+        this.emit("members");
         break;
       case "leave": {
         const mem = this.members.get(m.sessionId);

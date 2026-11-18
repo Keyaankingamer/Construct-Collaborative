@@ -146,6 +146,8 @@ export interface MemberState {
 export type ClientMsg =
   | { t: "hello"; proto: number; secret?: string; user: UserProfile; client: ClientInfo; lastSeq?: number; /** room id lastSeq refers to */ roomId?: string }
   | { t: "presence"; patch: Presence }
+  /** Change name/colour without leaving the room (the room keeps colours unique). */
+  | { t: "profile"; name: string; color?: string }
   | { t: "op"; clientOpId: string; baseSeq: number; op: Op }
   | { t: "lock.acquire"; key: string; ttlMs?: number }
   | { t: "lock.release"; key: string }
@@ -193,6 +195,8 @@ export type ServerMsg =
   | { t: "reject"; reason: RejectReason; message: string }
   | { t: "join"; member: MemberState }
   | { t: "leave"; sessionId: string }
+  /** A member changed name/colour (also sent to that member: their colour may differ from the one asked for). */
+  | { t: "member"; member: MemberState }
   | { t: "presence"; sessionId: string; patch: Presence }
   | { t: "op"; seq: number; sessionId: string; clientOpId?: string; op: Op }
   | { t: "op.reject"; clientOpId: string; reason: string }
@@ -226,6 +230,8 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
     }
     case "presence":
       return m.patch && typeof m.patch === "object" ? (m as unknown as ClientMsg) : null;
+    case "profile":
+      return str(m.name) && (m.name as string).length <= 40 && (m.color === undefined || str(m.color)) ? (m as unknown as ClientMsg) : null;
     case "op": {
       const op = m.op as Record<string, unknown> | undefined;
       if (!str(m.clientOpId) || !num(m.baseSeq) || !op || !str(op.k)) return null;

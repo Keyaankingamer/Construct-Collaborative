@@ -186,6 +186,15 @@ export class RoomCore {
         mergePresence(s.member.presence, msg.patch);
         return [{ target: { except: sessionId }, msg: { t: "presence", sessionId, patch: msg.patch } }];
       }
+      case "profile": {
+        const me = s.member;
+        const taken = new Set<string>();
+        for (const m of this.members()) if (m.sessionId !== sessionId && m.user.id !== me.user.id) taken.add(m.user.color);
+        const name = msg.name.trim().slice(0, 40) || me.user.name;
+        const color = msg.color ? pickColor(msg.color, taken) : me.user.color;
+        me.user = { ...me.user, name, color };
+        return [{ target: { all: true }, msg: { t: "member", member: me } }];
+      }
       case "op":
         return this.onOp(s, msg);
       case "lock.acquire":
@@ -251,9 +260,9 @@ export class RoomCore {
 
     const taken = new Set<string>();
     for (const m of this.members()) if (m.user.id !== msg.user.id) taken.add(m.user.color);
-    // Same collab user in a second tab keeps the same colour.
-    const sameUser = this.members().find((m) => m.user.id === msg.user.id);
-    const color = sameUser ? sameUser.user.color : pickColor(msg.user.color, taken);
+    // The same collab user (e.g. reconnecting before their old session timed out) doesn't block
+    // their own colour: `taken` already skips their id.
+    const color = pickColor(msg.user.color, taken);
     const role = this.hostSession ? "editor" : "host";
     if (role === "host") this.hostSession = sid;
     if (ed !== "unknown" && !this.edition) this.edition = ed;

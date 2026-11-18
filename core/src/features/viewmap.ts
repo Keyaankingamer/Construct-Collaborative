@@ -26,3 +26,23 @@ export function solveMap(prev: Sample[], s: Sample, zoom: number): { samples: Sa
   };
   return { samples, s: scale, ox: median(samples.map((o) => o.cx - o.lx * scale)), oy: median(samples.map((o) => o.cy - o.ly * scale)) };
 }
+
+/**
+ * Exact mapping (verified r506.4): the layout view is a native scroll container whose content is
+ * (layout size + 2 × margin) × zoom, so a layout point is on screen at
+ *   container edge + (margin + layout coordinate) × zoom − scroll.
+ * The margin is a fixed layout property; one mouse sample measures it (median of a few, rounded).
+ */
+export function marginFromSample(screen: number, containerEdge: number, scroll: number, zoom: number, layoutCoord: number): number {
+  return (screen - containerEdge + scroll) / zoom - layoutCoord;
+}
+
+export function medianRounded(xs: number[]): number {
+  const v = [...xs].sort((a, b) => a - b);
+  const m = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
+  return Math.round(m);
+}
+
+export function layoutToScreen(layoutCoord: number, margin: number, zoom: number, containerEdge: number, scroll: number): number {
+  return containerEdge + (margin + layoutCoord) * zoom - scroll;
+}

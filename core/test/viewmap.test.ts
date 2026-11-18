@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { solveMap } from "../src/features/viewmap.js";
+import { layoutToScreen, marginFromSample, medianRounded, solveMap } from "../src/features/viewmap.js";
 
 describe("solveMap", () => {
   // Real readings (r506.4): 75 % zoom, screen (1000,420) ↔ layout (402,240), (1200,600) ↔ (670,481)
@@ -28,5 +28,24 @@ describe("solveMap", () => {
     const a = solveMap([], { cx: 100, cy: 100, lx: 0, ly: 0 }, NaN);
     const b = solveMap(a.samples, { cx: 300, cy: 100, lx: 100, ly: 0 }, NaN);
     expect(b.s).toBe(2);
+  });
+});
+
+describe("scroll-container mapping", () => {
+  // Real readings (r506.4): container left 324, scrollLeft 732, zoom 100 %, mouse at screen x 1000
+  // read layout x 408 → margin 1000; the layout's margins property was 1000.
+  it("measures the margin from one sample and maps exactly", () => {
+    const m = marginFromSample(1000, 324, 732, 1, 408);
+    expect(m).toBe(1000);
+    expect(layoutToScreen(408, m, 1, 324, 732)).toBe(1000);
+    // after scrolling 100 px right, the same point moves 100 px left
+    expect(layoutToScreen(408, m, 1, 324, 832)).toBe(900);
+  });
+  it("works at other zoom levels", () => {
+    const m = marginFromSample(929.5, 324, 120, 0.75, 308);
+    expect(layoutToScreen(308, medianRounded([m, m + 0.4, m - 0.3]), 0.75, 324, 120)).toBeCloseTo(929.5, 0);
+  });
+  it("median ignores a lagged reading", () => {
+    expect(medianRounded([1000, 1000.4, 1087, 999.8])).toBe(1000);
   });
 });

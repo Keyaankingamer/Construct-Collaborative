@@ -167,3 +167,31 @@ describe("RoomCore late join (D17)", () => {
     expect(back).toHaveLength(0);
   });
 });
+
+describe("RoomCore profile updates (colour/name in place)", () => {
+  it("changes colour without rejoining and keeps colours unique", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    join(room, "B");
+    const blue = "#8E4EC6"; // purple: free (A and B got red and blue when they joined)
+    // A takes purple
+    const a = room.handle("A", { t: "profile", name: "Alice", color: blue }, 0);
+    expect((msgs(a, "member")[0].msg as any).member.user).toMatchObject({ name: "Alice", color: blue });
+    // B asks for purple too: gets another colour, and everyone is told
+    const b = room.handle("B", { t: "profile", name: "Bob", color: blue }, 0);
+    const mb = msgs(b, "member")[0];
+    expect((mb.target as any).all).toBe(true);
+    expect((mb.msg as any).member.user.color).not.toBe(blue);
+    // B asks for a free colour: gets it
+    const b2 = room.handle("B", { t: "profile", name: "Bob", color: "#46A758" }, 0);
+    expect((msgs(b2, "member")[0].msg as any).member.user.color).toBe("#46A758");
+  });
+  it("a reconnecting user isn't blocked by their own old session's colour", () => {
+    const room = new RoomCore();
+    room.connect("A1");
+    room.handle("A1", hello("alice", "paid", { user: { id: "alice", name: "Alice", color: "#0090FF" } }), 0);
+    room.connect("A2");
+    const w = msgs(room.handle("A2", hello("alice", "paid", { user: { id: "alice", name: "Alice", color: "#E5484D" } }), 0), "welcome")[0].msg as any;
+    expect(w.you.color).toBe("#E5484D");
+  });
+});

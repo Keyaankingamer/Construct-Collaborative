@@ -304,13 +304,15 @@ async function main() {
   });
 
   // ---- connection lifecycle ----
+  let lastClash = "";
   client.on("status", (s, text) => {
     if (s === "rejected") ui.banner("reject", `Construct Collab: ${text}`, "#E5484D", { label: "OK", run: () => ui.banner("reject", null) });
     if (s === "live") {
       ui.banner("reject", null);
       // Colours are unique per room: if ours was taken we got another one. Say so.
       const want = client.settings.color?.toUpperCase();
-      if (want && client.color.toUpperCase() !== want) {
+      const clash = want && client.color.toUpperCase() !== want ? `${want}>${client.color}` : "";
+      if (clash && clash !== lastClash) {
         const owner = [...client.members.values()].find((m) => m.user.color.toUpperCase() === want);
         ui.toast(
           `${owner ? `${owner.user.name} is already using that colour` : "Your colour is taken"}, so you're this colour in this room. Pick a free one in the Collab window.`,
@@ -318,6 +320,7 @@ async function main() {
           8000,
         );
       }
+      lastClash = clash;
     }
   });
   client.on("resync", (reason) =>
@@ -330,8 +333,8 @@ async function main() {
     quiet(
       app().onProfile((p) => {
         const changed = p.name !== client.settings.name || p.color !== client.settings.color;
-        Object.assign(client.settings, { userId: p.userId, name: p.name, color: p.color });
-        if (changed && room) joinRoom(room); // rejoin so others see the new name/colour
+        client.settings.userId = p.userId;
+        if (changed) client.updateProfile(p.name, p.color); // in place: no leave/rejoin
         ui.renderStrip();
       }),
     );

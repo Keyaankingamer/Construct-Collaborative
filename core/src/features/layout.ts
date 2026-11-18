@@ -16,7 +16,7 @@ import { InstanceTracker, type TrackedInst } from "./instances.js";
 import { health } from "../health.js";
 import { diffProps, discoverIds, readProps, writeProps } from "./props.js";
 import { isDrag, marqueeRect, pointInQuad } from "./marquee.js";
-import { solveMap, type Sample } from "./viewmap.js";
+import { layoutToScreen, marginFromSample, medianRounded, solveMap, type Sample } from "./viewmap.js";
 
 const makeColor = (r: number, g: number, b: number, a: number) => {
   const C = (globalThis as { SDK?: { Color?: new (r: number, g: number, b: number, a: number) => unknown } }).SDK?.Color;
@@ -32,6 +32,10 @@ interface ViewMap {
 
 export class LayoutSync {
   private maps = new Map<string, ViewMap>();
+  /** measured layout margins (exact mapping), recent samples, and this frame's view of each layout */
+  private margins = new Map<string, { x: number; y: number }>();
+  private marginSamples = new Map<string, [number, number][]>();
+  private view = new Map<string, { mx: number; my: number; zoom: number; left: number; top: number; sl: number; st: number }>();
   private samples = new Map<string, Sample[]>();
   private overlay: HTMLElement;
   private tracker: InstanceTracker;
@@ -119,6 +123,16 @@ export class LayoutSync {
       }
       health.ok("layout");
       this.addSample(layout, { cx, cy, lx: st.lx, ly: st.ly }, st.zoom);
+      // exact mapping: measure the layout's margins from this sample (see viewmap.ts)
+      const sc = pane.querySelector(SEL.layoutScroll) as HTMLElement | null;
+      if (sc && Number.isFinite(st.zoom) && st.zoom > 0) {
+        const r = sc.getBoundingClientRect();
+        const list = this.marginSamples.get(layout) ?? [];
+        list.push([marginFromSample(cx, r.left, sc.scrollLeft, st.zoom, st.lx), marginFromSample(cy, r.top, sc.scrollTop, st.zoom, st.ly)]);
+        if (list.length > 9) list.shift();
+        this.marginSamples.set(layout, list);
+        this.margins.set(layout, { x: medianRounded(list.map((m) => m[0])), y: medianRounded(list.map((m) => m[1])) });
+      }
       if (!this.client.live) return;
       send(layout, st.lx, st.ly);
       // box selection: share the rectangle while the drag lasts
@@ -193,14 +207,34 @@ export class LayoutSync {
     this.maps.set(layout, { s: map.s, ox: map.ox, oy: map.oy, ts: performance.now() });
   }
 
+  /** Layout → screen. Exact (scroll container + margins + zoom) once the margins are measured; follows
+   *  scrolling and zooming instantly. Falls back to the mouse-sample estimate before that. */
   private toClient(layout: string, x: number, y: number) {
+    const v = this.view.get(layout);
+    if (v) return { x: layoutToScreen(x, v.mx, v.zoom, v.left, v.sl), y: layoutToScreen(y, v.my, v.zoom, v.top, v.st), s: v.zoom };
     const m = this.maps.get(layout);
     return m ? { x: m.ox + x * m.s, y: m.oy + y * m.s, s: m.s } : null;
+  }
+
+  /** Once per frame: each visible layout's scroll, position and zoom (for toClient). */
+  private readViews() {
+    this.view.clear();
+    for (const pane of document.querySelectorAll(SEL.layoutPane)) {
+      const layout = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+      const mg = layout && this.margins.get(layout);
+      const sc = pane.querySelector(SEL.layoutScroll) as HTMLElement | null;
+      if (!layout || !mg || !sc) continue;
+      const zoom = this.statusOf(pane).zoom;
+      if (!Number.isFinite(zoom) || zoom <= 0) continue;
+      const r = sc.getBoundingClientRect();
+      this.view.set(layout, { mx: mg.x, my: mg.y, zoom, left: r.left, top: r.top, sl: sc.scrollLeft, st: sc.scrollTop });
+    }
   }
 
   // ------------------------------------------------------------------ overlay
   private draw() {
     this.overlay.replaceChildren();
+    this.readViews();
     if (!this.client.live || !health.enabled("layout")) return;
     for (const pane of document.querySelectorAll(SEL.layoutPane)) {
       const wrap = pane.querySelector(SEL.layoutScroll) ?? pane.querySelector(SEL.layoutCanvasWrap);
