@@ -24,7 +24,7 @@ import { every, log, quiet, sleep, uuid } from "./dom.js";
 
 declare global {
   interface Window {
-    __constructCollab?: { client: CollabClient; ui: UI; version: string; events: EventSheetSync };
+    __constructCollab?: { client: CollabClient; ui: UI; version: string; events: EventSheetSync; layout?: unknown; props?: unknown };
   }
 }
 
@@ -346,7 +346,7 @@ async function main() {
     if (state?.room) joinRoom(state.room);
   } else client.connect();
 
-  window.__constructCollab = { client, ui, version: CORE_VERSION, events };
+  window.__constructCollab = { client, ui, version: CORE_VERSION, events, layout, props: propsReplay }; // layout/props: debugging handles
   console.info(`[CC] Construct Collab ${CORE_VERSION} ready (${transport.kind} transport, editor ${getRelease()}, ${getEdition()} account).`);
 }
 

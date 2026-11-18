@@ -38,6 +38,14 @@ export function propsSubject(): { objectType: string; uid?: number } | null {
   return objectType ? { objectType, uid } : null;
 }
 
+/** Focus is in one of the properties bar's editable controls. A link or button left focused after
+ * a click doesn't count: that kept the lock forever after the user had finished. */
+function editingControl(): boolean {
+  const a = document.activeElement;
+  return !!a?.closest?.(SEL.propertiesBar) && (a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ||
+    a instanceof HTMLSelectElement || (a as HTMLElement).isContentEditable);
+}
+
 export class PropsLock {
   private lastTouch = 0;
   private mine: string | null = null; // object type I'm editing (lock held)
@@ -79,7 +87,7 @@ export class PropsLock {
     const subject = propsSubject();
     const active =
       !!subject &&
-      (performance.now() - this.lastTouch < LINGER || this.dialogOpen() || !!document.activeElement?.closest?.(SEL.propertiesBar));
+      (performance.now() - this.lastTouch < LINGER || this.dialogOpen() || editingControl());
     if (active && subject) {
       if (this.mine !== subject.objectType) {
         this.release();

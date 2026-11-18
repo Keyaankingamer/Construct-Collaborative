@@ -146,7 +146,7 @@ async function contextMenu(el: Element, item: string): Promise<boolean> {
 }
 
 export class PropsReplay {
-  private queue = new ReplayQueue<{ op: ReplayOp; who: string }>();
+  private queue = new ReplayQueue<{ op: ReplayOp; who: string }>(4, 1000) // ~10 s of automatic retries, then Retry;
   private running = false;
   private suspended = false;
   /** instance variables dialog the local user has open: object type + defs when it opened */
@@ -157,6 +157,7 @@ export class PropsReplay {
   private openedBar = false;
   private hideStyle: HTMLStyleElement | null = null;
   private lastPointer = 0;
+  private barWait: { op: ReplayOp; since: number } | null = null;
   private components: UnverifiedComponentsReplay;
   private tilemaps: UnverifiedTilemapReplay;
 
@@ -217,8 +218,9 @@ export class PropsReplay {
     // (observe() on the same node replaces options, so these are two observers)
     new MutationObserver(onDialogs).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
     new MutationObserver(onDialogs).observe(document.body, { childList: true }); // top-level dialogs; the timer covers the rest
-    document.addEventListener("focusin", (e) => {
-      if (e.isTrusted && (e.target as Element)?.closest?.(dialogs)) this.watchIvarsDialog();
+    // Capture phase: runs before the dialog's own handlers, so a close click still sees the rows.
+    for (const t of ["focusin", "pointerdown", "keydown"]) document.addEventListener(t, (e) => {
+      if (e.isTrusted && (e.target as Element)?.closest?.(dialogs)) { this.watchIvarsDialog(); this.components.capture(); }
     }, true);
   }
 
@@ -277,10 +279,11 @@ export class PropsReplay {
       this.ivarEdit = null;
     }
     if (this.ivarsOpen && (!d || !isShown(d))) {
-      const { objectType, defs, dialog, renames } = this.ivarsOpen;
-      // Some editor releases may dispose the dialog's table on close. Absence of a table is
-      // never evidence that the user deleted all their variables.
-      const latest = dialog.querySelector(SEL.ivarTable) ? readIvars(dialog) : this.ivarsOpen.latest;
+      const { objectType, defs, renames } = this.ivarsOpen;
+      // Construct removes the dialog on close and empties its table (verified r506.4), so never
+      // read it here: an empty read would tell everyone to delete every variable. `latest` is
+      // refreshed while it's open, including on the pointerdown that closes it.
+      const latest = this.ivarsOpen.latest;
       this.ivarsOpen = null;
       this.ivarEdit = null;
       if (renames.length || !sameDefs(defs, latest)) {
@@ -311,6 +314,12 @@ export class PropsReplay {
         if ((op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid) {
           const doc = getActiveDoc();
           if (doc?.kind !== "layout" || doc.name !== op.layout || !this.instancesBar()) return "wait";
+          // The Instances Bar lists instances a moment after it opens (or after a paste): not a failure.
+          const uid = this.layout.uidOf(op.gid);
+          if (uid !== null && getSdk()?.project.GetInstanceByUID(uid) && !this.barLists(uid)) {
+            if (this.barWait?.op !== op) this.barWait = { op, since: performance.now() };
+            if (performance.now() - this.barWait.since < 3000) return "wait"; // then try (and fail visibly) anyway
+          }
           if (op.k === "inst.tilemap" && this.layout.pendingLayouts().includes(op.layout)) return "wait";
         }
         const ok = op.k === "type.ivars" ? await this.applyIvars(op, current)
@@ -337,7 +346,7 @@ export class PropsReplay {
     if (text === this.bannerText) return;
     this.bannerText = text;
     this.ui.banner("props-pending", text || null, "#FFC53D", this.queue.paused ? { label: "Retry", run: () => {
-      this.queue.paused = false;
+      this.queue.retry();
       quiet(this.flush());
     } } : undefined);
   }
@@ -468,7 +477,9 @@ export class PropsReplay {
     try {
       // We must also be able to restore an instance selection after the asynchronous dialog.
       if (before?.uid !== undefined && !this.instancesBar()) return false;
-      if (!current() || !this.selectObjectType(op.objectType) || propsSubject()?.objectType !== op.objectType) return false;
+      // An instance of the type already showing has the same dialog link: no need to reselect.
+      if (!current() || (propsSubject()?.objectType !== op.objectType && !this.selectObjectType(op.objectType)) ||
+        propsSubject()?.objectType !== op.objectType) return false;
       const link = document.querySelector(`${SEL.propertiesBar} ${SEL.ivarsLink}`) as HTMLElement | null;
       if (!link) return false;
       link.click();
@@ -563,17 +574,24 @@ export class PropsReplay {
     return bar;
   }
 
-  private selectInstance(uid: number): boolean {
+  /** The Instances Bar item for an instance ("Name - UID", verified r506.4). */
+  private barItem(uid: number): Element | null {
     const bar = this.instancesBar();
-    if (!bar) return false;
+    if (!bar) return null;
     for (const wrap of bar.querySelectorAll(`${SEL.treeItem} > ${SEL.treeItemWrap}`)) {
       const m = /- (\d+)\s*$/.exec((wrap as HTMLElement).innerText ?? wrap.textContent ?? "");
-      if (m && +m[1] === uid) {
-        synthClick(wrap);
-        return true;
-      }
+      if (m && +m[1] === uid) return wrap;
     }
-    return false;
+    return null;
+  }
+  private barLists(uid: number): boolean {
+    return !!this.barItem(uid);
+  }
+
+  private selectInstance(uid: number): boolean {
+    const wrap = this.barItem(uid);
+    if (wrap) synthClick(wrap);
+    return !!wrap;
   }
 
   private selectObjectType(name: string): boolean {

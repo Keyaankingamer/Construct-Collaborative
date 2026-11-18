@@ -12,16 +12,28 @@ describe("ordered settings replay", () => {
     expect(applied).toEqual(["define health", "set health=75"]);
   });
 
-  it("retains a failed edit and its successors until an explicit retry", async () => {
-    const q = new ReplayQueue<number>(); q.push(1); q.push(2);
+  it("retries a failed edit, then retains it and its successors until an explicit retry", async () => {
+    const q = new ReplayQueue<number>(3); q.push(1); q.push(2);
+    for (let i = 0; i < 2; i++) {
+      await q.drain(async () => { throw new Error("dialog changed"); });
+      expect(q.paused).toBe(false);
+    }
     await q.drain(async () => { throw new Error("dialog changed"); });
     expect(q.paused).toBe(true);
     expect(q.items).toEqual([1, 2]);
     await q.drain(async () => "applied");
     expect(q.items).toEqual([1, 2]);
-    q.paused = false;
+    q.retry();
     await q.drain(async () => "applied");
     expect(q.items).toEqual([]);
+  });
+
+  it("recovers from a transient failure without a manual retry", async () => {
+    const q = new ReplayQueue<string>(); q.push("move to Layer 1");
+    await q.drain(async () => "failed"); // the Instances Bar wasn't populated yet
+    await q.drain(async () => "applied");
+    expect(q.items).toEqual([]);
+    expect(q.paused).toBe(false);
   });
 
   it("accepts arrivals during replay without overwriting them or running concurrently", async () => {

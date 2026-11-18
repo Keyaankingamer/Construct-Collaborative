@@ -48,7 +48,9 @@ export class UnverifiedComponentsReplay {
         }
       } else if (session) {
         this.sessions.delete(kind);
-        const defs = read(session.dialog, kind) ?? session.latest;
+        // Never re-read the closed dialog: Construct detaches it and empties its table (verified
+        // for instance variables, r506.4), which would publish "remove everything".
+        const defs = session.latest;
         if (!sameComponents(session.before, defs)) this.client.submit({ k: "type.components", objectType: session.objectType, kind, defs });
       }
     }
@@ -66,7 +68,8 @@ export class UnverifiedComponentsReplay {
     let ok = false;
     let cleaned = true;
     try {
-      if (!this.access.selectObjectType(op.objectType) || propsSubject()?.objectType !== op.objectType) return false;
+      if ((propsSubject()?.objectType !== op.objectType && !this.access.selectObjectType(op.objectType)) ||
+        propsSubject()?.objectType !== op.objectType) return false;
       const link = document.querySelector(`${SEL.propertiesBar} ${op.kind === "behavior" ? U.behaviorsLink : U.effectsLink}`) as HTMLElement | null;
       if (!link) return false;
       link.click();
