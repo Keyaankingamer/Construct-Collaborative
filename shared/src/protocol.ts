@@ -111,7 +111,9 @@ export type EventItems = unknown[];
 export type EventOp =
   | { k: "ev.insert"; sheet: string; path: Path; items: EventItems }
   | { k: "ev.delete"; sheet: string; path: Path; count: number }
-  | { k: "ev.replace"; sheet: string; path: Path; items: EventItems }
+  /** headerOnly: only the row itself changed (a group's title/description, a variable), not its
+   *  children; items then carry no children and receivers edit the row in place (D27). */
+  | { k: "ev.replace"; sheet: string; path: Path; items: EventItems; headerOnly?: boolean }
   | { k: "ev.sheetReplace"; sheet: string; items: EventItems };
 
 export type InstanceOp =

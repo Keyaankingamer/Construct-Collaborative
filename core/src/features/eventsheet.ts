@@ -16,6 +16,8 @@ interface SheetState {
   tree: RowNode[];
   observer: MutationObserver;
   root: Element;
+  /** the DOM changed since `tree` was parsed (set by the observer, cleared on re-parse) */
+  dirty: boolean;
 }
 
 export class EventSheetSync {
@@ -88,9 +90,14 @@ export class EventSheetSync {
       const st = this.sheets.get(name);
       if (!st || st.root !== root) {
         st?.observer.disconnect();
-        const obs = new MutationObserver(debounce(() => this.onMutation(name), 120));
-        obs.observe(root, { childList: true, subtree: true, characterData: true });
-        this.sheets.set(name, { tree: parseContainer(root), observer: obs, root });
+        const later = debounce(() => this.onMutation(name), 120);
+        const state: SheetState = { tree: parseContainer(root), observer: null as unknown as MutationObserver, root, dirty: false };
+        state.observer = new MutationObserver(() => {
+          state.dirty = true;
+          later();
+        });
+        state.observer.observe(root, { childList: true, subtree: true, characterData: true });
+        this.sheets.set(name, state);
         log("tracking sheet", name);
       }
       if (isVisible(root) && this.queue.get(name)?.length && !this.anyDialogOpen()) quiet(this.flushQueue(name));
@@ -119,6 +126,7 @@ export class EventSheetSync {
       // Construct finishes rendering pasted rows a moment later; adopt that as the baseline.
       // (Known risk: a genuine local edit inside this ~600 ms window is not shared. Drift check TODO.)
       st.tree = parseContainer(st.root);
+      st.dirty = false;
       return;
     }
     if (this.anyDialogOpen()) {
@@ -129,6 +137,7 @@ export class EventSheetSync {
     const neu = parseContainer(st.root);
     const edits = diffTrees(st.tree, neu);
     st.tree = neu;
+    st.dirty = false;
     if (!edits.length || !this.client.live) return;
     quiet(this.capture(name, edits));
   }
@@ -143,7 +152,11 @@ export class EventSheetSync {
         if (e.k === "delete") this.client.submit({ k: "ev.delete", sheet, path: e.path, count: e.count });
         else if (e.k === "replace") {
           const items = this.copyNodes(r.body, [e.node]);
-          if (items) this.client.submit({ k: "ev.replace", sheet, path: e.path, items });
+          if (items && e.headerOnly && items.length === 1) {
+            const head = { ...(items[0] as Record<string, unknown>) };
+            if ("children" in head) head.children = [];
+            this.client.submit({ k: "ev.replace", sheet, path: e.path, items: [head], headerOnly: true });
+          } else if (items) this.client.submit({ k: "ev.replace", sheet, path: e.path, items });
         } else {
           const items = this.copyNodes(r.body, e.nodes);
           if (items) this.client.submit({ k: "ev.insert", sheet, path: e.path, items });
@@ -151,9 +164,6 @@ export class EventSheetSync {
       }
     } finally {
       this.restoreSelection(sheet, saved);
-      // copying may have changed nothing structurally, but re-snapshot to be safe
-      const st = this.sheets.get(sheet);
-      if (st) st.tree = parseContainer(st.root);
       this.capturing = false;
     }
   }
@@ -227,7 +237,10 @@ export class EventSheetSync {
     } finally {
       this.restoreSelection(sheet, saved);
       const st = this.sheets.get(sheet);
-      if (st) st.tree = parseContainer(st.root);
+      if (st) {
+        st.tree = parseContainer(st.root);
+        st.dirty = false;
+      }
       // let the debounced observer fire and be ignored
       await sleep(250);
       this.quietUntil = performance.now() + 600;
@@ -279,9 +292,20 @@ export class EventSheetSync {
     }
 
     if (op.k === "ev.replace") {
-      // paste the new version after the old one, then delete the old one (same task: no flicker)
       const sib = childrenAt(tree(), parentPath);
       const old = sib?.[idx] ?? null;
+      const item = op.items[0] as Record<string, unknown> | undefined;
+      // Named rows (variables) and group headers: edit in place through their own dialog. Pasting a
+      // copy first would clash with the existing name (Construct renames it "Score2", verified r506.4).
+      if (old && item && op.items.length === 1 && ((old.kind === "variable" && item.eventType === "variable") || (old.kind === "group" && item.eventType === "group" && op.headerOnly))) {
+        if (await this.editRowInPlace(body, old, item)) return true;
+        if (old.kind === "group") return false; // header-only ops carry no children: drift repair takes over
+        // variable without its dialog: delete first, then insert (no name clash)
+        if (!select(old)) return false;
+        synthKey(body, "Delete", "Delete", 46);
+        return this.applyOp(body, root, { k: "ev.insert", sheet: op.sheet, path: op.path, items: op.items });
+      }
+      // paste the new version after the old one, then delete the old one (same task: no flicker)
       if (!old || !select(old)) return false;
       if (!synthPaste(body, clip(op.items))) return false;
       // the old row's element survives the paste (verified r506.4); re-find it if it didn't
@@ -326,6 +350,59 @@ export class EventSheetSync {
     return true;
   }
 
+  /** Edit a variable or a group's header through its own dialog (opened by double-click, kept invisible). */
+  private async editRowInPlace(body: Element, node: RowNode, item: Record<string, unknown>): Promise<boolean> {
+    const isVar = node.kind === "variable";
+    const dlgSel = `${isVar ? SEL.dlgEditVariable : SEL.dlgEditGroup}[open]`;
+    const hide = h("style", {}, `${isVar ? SEL.dlgEditVariable : SEL.dlgEditGroup} { opacity: 0 !important; }`);
+    document.head.append(hide);
+    try {
+      synthKey(body, "Escape", "Escape", 27);
+      synthClick(node.target);
+      // Enter on the selected row opens its edit dialog (verified r506.4 for groups; double-click
+      // doesn't for groups). Double-click as a fallback (works for variables).
+      synthKey(body, "Enter", "Enter", 13);
+      let d: Element | null = null;
+      for (let i = 0; i < 20 && !(d = document.querySelector(dlgSel)); i++) await sleep(25);
+      if (!d) {
+        const r = node.target.getBoundingClientRect();
+        node.target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, composed: true, button: 0, detail: 2, clientX: r.x + 20, clientY: r.y + Math.min(10, r.height / 2) }));
+        for (let i = 0; i < 20 && !(d = document.querySelector(dlgSel)); i++) await sleep(25);
+      }
+      if (!d) return false;
+      const set = (sel: string, v: unknown) => {
+        const el = d!.querySelector(sel) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
+        if (!el || v === undefined) return;
+        if (el instanceof HTMLInputElement && el.type === "checkbox") {
+          if (el.checked !== !!v) el.click();
+          return;
+        }
+        el.value = String(v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      if (isVar) {
+        set(SEL.varType, item.type); // first: the initial-value control depends on the type
+        set(SEL.varName, item.name);
+        set(SEL.varInitial, item.initialValue);
+        set(SEL.varDesc, item.comment);
+        set(SEL.varStatic, item.isStatic);
+        set(SEL.varConstant, item.isConstant);
+      } else {
+        set(SEL.groupName, item.title);
+        set(SEL.groupDesc, item.description);
+        set(SEL.groupActive, item.isActiveOnStart);
+      }
+      const ok = [...d.querySelectorAll("button")].find((b) => b.textContent?.trim() === "OK") as HTMLElement | undefined;
+      if (!ok) return closeDialog(d), false;
+      ok.click();
+      for (let i = 0; i < 40 && document.querySelector(dlgSel); i++) await sleep(25);
+      return !document.querySelector(dlgSel);
+    } finally {
+      hide.remove();
+    }
+  }
+
   // ------------------------------------------------------------------ presence: selection
   private lastSel = "";
   private updateSelectionPresence() {
@@ -339,7 +416,7 @@ export class EventSheetSync {
     }
     const st = this.sheets.get(doc.name);
     if (!st) return;
-    const paths = selectedPaths(parseContainer(st.root));
+    const paths = selectedPaths(st.tree, st.root);
     const key = doc.name + JSON.stringify(paths);
     if (key === this.lastSel) return;
     this.lastSel = key;
@@ -351,10 +428,24 @@ export class EventSheetSync {
     const send = throttle((sheet: string, path: Path | null, fx: number, fy: number) => {
       this.client.setPresence({ cursor: { space: "eventsheet", sheet, path, fx, fy } });
     }, 50);
+    let pending: PointerEvent | null = null;
     document.addEventListener(
       "pointermove",
-      (e) => {
-        if (!this.client.live) return;
+      (ev) => {
+        if (!this.client.live || !(ev.target as Element).closest?.(SEL.eventSheetPane)) return;
+        // work out the row under the pointer at most once per frame
+        if (pending) return void (pending = ev);
+        pending = ev;
+        requestAnimationFrame(() => {
+          const e = pending!;
+          pending = null;
+          onMove(e);
+        });
+      },
+      { passive: true },
+    );
+    const onMove = (e: PointerEvent) => {
+      {
         const pane = (e.target as Element).closest?.(SEL.eventSheetPane);
         if (!pane) return;
         const sheet = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
@@ -366,9 +457,8 @@ export class EventSheetSync {
         if (!rc) return;
         send(sheet, path, (e.clientX - rc.left) / Math.max(1, rc.width), (e.clientY - rc.top) / Math.max(1, rc.height));
         this.selectionDirty();
-      },
-      { passive: true },
-    );
+      }
+    };
     document.addEventListener("pointerup", () => setTimeout(() => this.updateSelectionPresence(), 60), true);
     document.addEventListener("keyup", () => setTimeout(() => this.updateSelectionPresence(), 60), true);
   }
@@ -391,6 +481,7 @@ export class EventSheetSync {
   }
 
   private readDialogs() {
+    if (this.applying) return; // our own (hidden) in-place edit dialogs aren't the user editing
     const openVis = (sel: string) => {
       const d = document.querySelector(`${sel}[open]`);
       return d && isShown(d) ? d : null;
@@ -491,20 +582,53 @@ export class EventSheetSync {
     requestAnimationFrame(draw);
   }
 
+  /** Per sheet: the selections / locks / bubbles layer, reused until something it shows changes. */
+  private staticLayers = new Map<string, { key: string; el: HTMLElement }>();
+  private treeIds = new WeakMap<RowNode[], number>();
+  private nextTreeId = 1;
+
   private draw() {
-    this.overlay.replaceChildren();
-    if (!this.client.live) return;
+    if (!this.client.live) {
+      if (this.overlay.childElementCount) this.overlay.replaceChildren();
+      this.staticLayers.clear();
+      return;
+    }
     const members = [...this.client.members.values()];
+    const keep: HTMLElement[] = [];
     for (const [name, st] of this.sheets) {
       if (!isVisible(st.root)) continue;
       const paneRect = (st.root.closest(SEL.eventSheetBody) ?? st.root).getBoundingClientRect();
+      const rootRect = st.root.getBoundingClientRect(); // moves when the sheet scrolls
       const tree = st.tree;
-      const layer = h("div", { className: "cc-layer" });
-      layer.style.cssText = `left:${paneRect.left}px;top:${paneRect.top}px;width:${paneRect.width}px;height:${paneRect.height}px`;
       const local = (rc: DOMRect) => ({ x: rc.left - paneRect.left, y: rc.top - paneRect.top, w: rc.width, hh: rc.height });
-      for (const m of members) this.drawMember(m, name, tree, layer, local);
-      if (layer.childElementCount) this.overlay.append(layer);
+      const mkLayer = () => {
+        const layer = h("div", { className: "cc-layer" });
+        layer.style.cssText = `left:${paneRect.left}px;top:${paneRect.top}px;width:${paneRect.width}px;height:${paneRect.height}px`;
+        return layer;
+      };
+      // Rebuilding every highlight every frame was very slow on big sheets (one layout read per
+      // selected row, 60× a second). Only rebuild when the sheet, its scroll/size, or what others
+      // have selected / are editing / are dragging changes. Cursors still update every frame.
+      if (!this.treeIds.has(tree)) this.treeIds.set(tree, this.nextTreeId++);
+      const key = [
+        this.treeIds.get(tree),
+        paneRect.left, paneRect.top, paneRect.width, paneRect.height, rootRect.left, rootRect.top, rootRect.width,
+        ...members.map((m) => `${m.sessionId}${m.user.color}${m.user.name}${JSON.stringify([m.presence.selEvents, m.presence.typing, m.presence.evDrag])}`),
+      ].join("|");
+      let cached = this.staticLayers.get(name);
+      if (!cached || cached.key !== key) {
+        const el = mkLayer();
+        for (const m of members) this.drawMember(m, name, tree, el, local, paneRect);
+        cached = { key, el };
+        this.staticLayers.set(name, cached);
+      }
+      if (cached.el.childElementCount) keep.push(cached.el);
+      const cursors = mkLayer();
+      for (const m of members) this.drawCursor(m, name, tree, cursors, local);
+      if (cursors.childElementCount) keep.push(cursors);
     }
+    for (const k of [...this.staticLayers.keys()]) if (!this.sheets.has(k)) this.staticLayers.delete(k);
+    this.overlay.replaceChildren(...keep);
   }
 
   /**
@@ -524,13 +648,13 @@ export class EventSheetSync {
       const doc = getActiveDoc();
       const st = doc?.kind === "eventsheet" ? this.sheets.get(doc.name) : undefined;
       const t = e.target as Element;
-      if (!st || !doc || !st.root.contains(t) || !pathOfElement(parseContainer(st.root), t)) return;
+      if (!st || !doc || !st.root.contains(t) || !pathOfElement(st.tree, t)) return;
       press = { sheet: doc.name, x: e.clientX, y: e.clientY };
     }, true);
     document.addEventListener("pointermove", (e) => {
       if (!press || sent || !(e.buttons & 1) || Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
       const st = this.sheets.get(press.sheet);
-      const paths = st ? selectedPaths(parseContainer(st.root)) : [];
+      const paths = st ? selectedPaths(st.tree, st.root) : [];
       if (!paths.length) return;
       sent = true;
       this.client.setPresence({ evDrag: { sheet: press.sheet, paths } }, true);
@@ -545,6 +669,7 @@ export class EventSheetSync {
     tree: RowNode[],
     layer: HTMLElement,
     local: (rc: DOMRect) => { x: number; y: number; w: number; hh: number },
+    pane: DOMRect,
   ) {
     const p = m.presence;
     const color = m.user.color;
@@ -570,17 +695,31 @@ export class EventSheetSync {
     }
     // selections
     if (p.selEvents?.sheet === sheet) {
-      p.selEvents.paths.forEach((path, i) => {
-        const n = nodeAt(tree, path);
-        const rc = n && rowRect(n);
-        if (!rc) return;
-        const l = local(rc);
+      // Consecutive selected rows (same parent) become one box: only their first and last rows are
+      // measured, and runs scrolled out of view are skipped.
+      const runs: Path[][] = [];
+      for (const path of p.selEvents.paths) {
+        const last = runs[runs.length - 1];
+        const prev = last?.[last.length - 1];
+        const next = prev && prev.length === path.length && prev.slice(0, -1).every((v, k) => v === path[k]) && path[path.length - 1] === prev[prev.length - 1] + 1;
+        if (next) last.push(path);
+        else runs.push([path]);
+      }
+      let tagged = false;
+      for (const run of runs) {
+        const a = nodeAt(tree, run[0]);
+        const b = run.length > 1 ? nodeAt(tree, run[run.length - 1]) : a;
+        const ra = a && rowRect(a);
+        const rb = b && (b === a ? ra : rowRect(b));
+        if (!ra || !rb || rb.bottom < pane.top || ra.top > pane.bottom) continue;
+        const l = local(ra);
         const box = h("div", { className: "cc-rowsel" });
-        box.style.cssText = `left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${l.hh}px`;
+        box.style.cssText = `left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${rb.bottom - ra.top}px`;
         box.style.setProperty("--c", color);
-        if (i === 0) box.append(tag(m.user.name));
+        if (!tagged) box.append(tag(run.length > 1 || runs.length > 1 ? `${m.user.name} (${p.selEvents.paths.length})` : m.user.name));
+        tagged = true;
         layer.append(box);
-      });
+      }
     }
     // typing bubble (WhatsApp style) below the anchor row
     if (p.typing?.sheet === sheet) {
@@ -613,7 +752,17 @@ export class EventSheetSync {
       }
       layer.append(bubble);
     }
-    // cursor
+  }
+
+  private drawCursor(
+    m: MemberState,
+    sheet: string,
+    tree: RowNode[],
+    layer: HTMLElement,
+    local: (rc: DOMRect) => { x: number; y: number; w: number; hh: number },
+  ) {
+    const p = m.presence;
+    const color = m.user.color;
     const c = p.cursor;
     if (c && c.space === "eventsheet" && c.sheet === sheet) {
       const n = c.path ? nodeAt(tree, c.path) : null;
@@ -634,7 +783,21 @@ export class EventSheetSync {
     const saved = this.saveSelection(sheet);
     try {
       const tree = parseContainer(r.root);
-      const items = this.copyNodes(r.body, tree);
+      // One copy of the whole sheet (click the first row, shift-click the last) instead of one per
+      // row: on big sheets per-row copying froze the editor for many seconds.
+      let items: EventItems | null = null;
+      if (tree.length) {
+        synthKey(r.body, "Escape", "Escape", 27);
+        synthClick(tree[0].target);
+        if (tree.length > 1) synthClick(tree[tree.length - 1].target, { shiftKey: true });
+        try {
+          const j = JSON.parse(synthCopy(r.body) || "null");
+          if (j?.["is-c3-clipboard-data"] && j.type === "events" && j.items.length === tree.length) items = j.items;
+        } catch {
+          /* fall back below */
+        }
+      } else items = [];
+      if (!items) items = this.copyNodes(r.body, tree); // older behaviour if range selection didn't work
       if (items) this.client.submit({ k: "ev.sheetReplace", sheet, items });
       else this.ui.toast(`Couldn't read "${sheet}" to resync it.`, "#E5484D");
     } finally {
@@ -649,8 +812,7 @@ export class EventSheetSync {
     if (this.applying || this.capturing || this.flushing || this.queue.get(sheet)?.length) return false;
     if (this.client.pendingEventOps > 0 || this.anyDialogOpen() || performance.now() < this.quietUntil) return false;
     // an unprocessed local edit (observer debounce still pending) is not drift yet
-    const now = parseContainer(st.root);
-    return now.length === st.tree.length && now.every((n, i) => n.deep === st.tree[i].deep);
+    return !st.dirty;
   }
 
   private driftCheck() {

@@ -73,6 +73,18 @@ export const SEL = {
   dlgPickObject: "dialog#pickACObjectDialog", // "Add condition" / "Add action"
   dlgPickAce: "dialog#pickActionConditionDialog", // "Add 'System' condition"
   dlgParams: "dialog#parametersDialog", // "Parameters for System: Is between angles"
+  // In-place edit dialogs (r506.4): double-clicking a variable / group row opens these.
+  dlgEditVariable: "dialog#editEventVariableDialog",
+  varName: "#eventVarNameInput",
+  varType: "#eventVarTypeSelect", // boolean | number | string
+  varInitial: "#eventVarInitialInput",
+  varDesc: "#eventVarDescInput",
+  varStatic: "#eventVarStaticCheck",
+  varConstant: "#eventVarConstantCheck",
+  dlgEditGroup: "dialog#editEventGroupDialog",
+  groupName: "#eventGroupNameInput",
+  groupDesc: "#eventGroupDescriptionInput",
+  groupActive: "#eventGroupActiveCheck",
   // Dialogs that edit an existing row or add one next to it. Verified r506.4: editEventGroupDialog
   // ("Add group"/"Edit group"), editEventVariableDialog ("Add global variable"). Functions, custom
   // actions and includes are matched by id/caption (🧪 not seen yet).

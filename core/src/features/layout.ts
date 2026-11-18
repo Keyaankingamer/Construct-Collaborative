@@ -54,6 +54,7 @@ export class LayoutSync {
   private lastConflictToast = 0;
   private pointerDown = false;
   private lastPoll = 0;
+  private lastLayoutInput = 0;
   /** object types whose GetAllInstances throws (single-global plugins): skipped when scanning */
   private noInstances = new Set<string>();
   // local box selection being dragged (see marquee.ts)
@@ -122,6 +123,7 @@ export class LayoutSync {
         return;
       }
       health.ok("layout");
+      this.lastLayoutInput = performance.now();
       this.addSample(layout, { cx, cy, lx: st.lx, ly: st.ly }, st.zoom);
       // exact mapping: measure the layout's margins from this sample (see viewmap.ts)
       const sc = pane.querySelector(SEL.layoutScroll) as HTMLElement | null;
@@ -346,7 +348,9 @@ export class LayoutSync {
     const doc = getActiveDoc();
     if (!sdk || !this.client.live || !doc || doc.kind !== "layout" || !health.enabled("layout")) return;
     const now = performance.now();
-    if (now - this.lastPoll < (this.pointerDown ? 60 : 250)) return;
+    // Fast while the user is working on the layout, slow otherwise (big projects: every type is scanned).
+    const busy = this.pointerDown || now - this.lastLayoutInput < 1500;
+    if (now - this.lastPoll < (this.pointerDown ? 60 : busy ? 250 : 1000)) return;
     this.lastPoll = now;
 
     // selection presence: quad of the selected instance

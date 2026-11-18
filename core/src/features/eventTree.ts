@@ -106,21 +106,38 @@ export function childrenAt(tree: RowNode[], parentPath: Path): RowNode[] | null 
   return nodeAt(tree, parentPath)?.children ?? null;
 }
 
+// Element → row path index, built once per parsed tree. Lookups climb from the element to the
+// nearest row head instead of scanning every row (big sheets: thousands of rows, on every mousemove).
+const indexCache = new WeakMap<RowNode[], Map<Element, Path>>();
+function rowIndex(tree: RowNode[]): Map<Element, Path> {
+  let idx = indexCache.get(tree);
+  if (idx) return idx;
+  idx = new Map();
+  const walk = (list: RowNode[], prefix: Path) =>
+    list.forEach((n, i) => {
+      const p = [...prefix, i];
+      for (const h of n.headEls) idx!.set(h, p);
+      walk(n.children, p);
+    });
+  walk(tree, []);
+  indexCache.set(tree, idx);
+  return idx;
+}
+
 /** Path of the row containing an element (null if not inside a row). */
 export function pathOfElement(tree: RowNode[], el: Element): Path | null {
-  const walk = (list: RowNode[], prefix: Path): Path | null => {
-    for (let i = 0; i < list.length; i++) {
-      const n = list[i];
-      if (n.headEls.some((h) => h === el || h.contains(el))) return [...prefix, i];
-      if (n.childContainer?.contains(el)) {
-        const p = walk(n.children, [...prefix, i]);
-        if (p) return p;
-      }
-    }
-    return null;
-  };
-  return walk(tree, []);
+  const idx = rowIndex(tree);
+  for (let a: Element | null = el; a; a = a.parentElement) {
+    const p = idx.get(a);
+    if (p) return p;
+  }
+  return null;
 }
+
+const cmpPath = (a: Path, b: Path) => {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+};
 
 export function rowRect(n: RowNode): DOMRect | null {
   let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
@@ -135,8 +152,19 @@ export function rowRect(n: RowNode): DOMRect | null {
   return l === Infinity ? null : new DOMRect(l, t, r - l, b - t);
 }
 
-/** All row paths whose row (or a cell inside it) is selected. */
-export function selectedPaths(tree: RowNode[]): Path[] {
+/** All row paths whose row (or a cell inside it) is selected. With `root`, uses one native query
+ *  for [selected] plus the index (fast on big sheets); without, walks the tree. */
+export function selectedPaths(tree: RowNode[], root?: Element): Path[] {
+  if (root) {
+    const found = new Map<string, Path>();
+    for (const el of root.querySelectorAll("[selected]")) {
+      const p = pathOfElement(tree, el);
+      if (p) found.set(p.join(","), p);
+    }
+    const paths = [...found.values()].sort(cmpPath);
+    // selecting a parent also marks its children selected in Construct: report the parent only
+    return paths.filter((p) => !paths.some((q) => q.length < p.length && q.every((v, i) => v === p[i])));
+  }
   const out: Path[] = [];
   const walk = (list: RowNode[], prefix: Path) => {
     list.forEach((n, i) => {
@@ -156,7 +184,7 @@ export function selectedPaths(tree: RowNode[]): Path[] {
 export type Edit =
   | { k: "insert"; path: Path; nodes: RowNode[] }
   | { k: "delete"; path: Path; count: number }
-  | { k: "replace"; path: Path; node: RowNode };
+  | { k: "replace"; path: Path; node: RowNode; headerOnly?: boolean };
 
 function lcs(a: string[], b: string[]): [number, number][] {
   // trim common prefix/suffix for speed
@@ -206,7 +234,13 @@ export function diffTrees(old: RowNode[], neu: RowNode[], prefix: Path = [], out
         if (o.collapsed || n.collapsed) {
           /* can't see children: leave alone */
         } else diffTrees(o.children, n.children, [...prefix, cur], out);
-      } else out.push({ k: "replace", path: [...prefix, cur], node: n });
+      } else {
+        // Only the row's own header changed (children identical and visible): groups and variables
+        // can then be edited in place on the other side instead of re-pasted (D27).
+        const sameChildren =
+          o.kind === n.kind && !o.collapsed && !n.collapsed && o.children.length === n.children.length && o.children.every((c, i) => c.deep === n.children[i].deep);
+        out.push({ k: "replace", path: [...prefix, cur], node: n, ...(sameChildren && (n.kind === "group" || n.kind === "variable") ? { headerOnly: true } : {}) });
+      }
       cur++;
     }
     if (gO.length > k) out.push({ k: "delete", path: [...prefix, cur], count: gO.length - k });
