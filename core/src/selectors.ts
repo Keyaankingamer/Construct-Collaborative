@@ -33,6 +33,11 @@ export const SEL = {
 
   // --- preview: toolbar "Preview layout" (✅ div[title="Preview layout"] in ui-toolbar-split-button, r506.4); "Debug…" titles 🧪 ---
   previewControl: '[title^="Preview"], [aria-label^="Preview"], [title^="Debug"], [aria-label^="Debug"]',
+  // Main menu (r506.4): #mainMenuButton opens ui-menu.mainmenu; "Project" opens a second ui-menu with
+  // Save, Save as, Preview, Remote preview, Debug, Export, … Items need clicks with coordinates.
+  mainMenuButton: "#mainMenuButton",
+  menuItem: "ui-menuitem",
+  menuItemText: ".menu-item-text",
 
   // --- panes ---
   paneCaptionText: ".pane-caption-text",

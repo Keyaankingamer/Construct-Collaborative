@@ -42,7 +42,7 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 
 ## Things to know
 - **Event changes to sheets you don't have open** wait and are applied when you open that sheet (a banner tells you).
-- **Previewing syncs everyone first.** When you press **F5** or the **Preview** button while in a room, Construct Collab collects everyone's latest changes, applies them (briefly opening sheets that had changes waiting), puts you back where you were, then starts the preview. It takes a second or two; if someone doesn't answer in time you'll see a note.
+- **Previewing syncs everyone first.** When you press **F5**, the **Preview** button, or choose **Menu → Project → Preview** while in a room, Construct Collab collects everyone's latest changes, applies them (briefly opening sheets that had changes waiting), puts you back where you were, then starts the preview. It takes a second or two; if someone doesn't answer in time you'll see a note.
 - **Out-of-sync sheets fix themselves:** if your copy of a sheet differs from others', the host's copy is sent to everyone within a few seconds. You can also click **Resync this sheet** in the room panel.
 - **Deleting objects in a layout:** Construct doesn't let addons delete objects, so when someone deletes one, it gets a red **✕ Deleted by …** box on your screen. Select it and press **Delete**.
 - **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts doesn't sync live yet.** Others get a banner. The person who made the change should save and share the project, and everyone reloads it.

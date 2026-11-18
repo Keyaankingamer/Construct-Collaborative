@@ -68,11 +68,12 @@ export class PreviewSync {
       },
       true,
     );
-    // The toolbar Preview/Debug buttons: hold the whole click sequence, replay it after syncing.
+    // The toolbar Preview/Debug buttons and the Preview / Remote preview / Debug menu items: hold
+    // the whole click sequence, replay it after syncing.
     let held: Element | null = null;
     const onPointer = (e: Event) => {
       if (!e.isTrusted || this.replaying) return;
-      const ctl = (e.target as Element | null)?.closest?.(SEL.previewControl);
+      const ctl = previewTarget(e.target as Element | null);
       if (!ctl) return;
       if (this.busy) return block(e);
       if (e.type === "pointerdown" || e.type === "mousedown") {
@@ -84,16 +85,39 @@ export class PreviewSync {
       block(e);
       if (e.type === "click") {
         held = null;
-        quiet(this.run(() => this.replay(() => synthClick(ctl))));
+        const label = menuLabel(ctl);
+        quiet(this.run(() => this.replay(() => (label === null ? synthClick(ctl) : this.replayMenu(ctl, label)))));
       }
     };
     for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) window.addEventListener(t, onPointer, true);
   }
 
-  private async replay(fire: () => void) {
+  /** Click the held menu item again, reopening Menu → Project if syncing closed the menu. */
+  private async replayMenu(item: Element, label: string) {
+    if (item.isConnected && (item as HTMLElement).offsetParent !== null) return synthClick(item);
+    // Construct opens menus a moment after the click, so wait for each level to appear.
+    const visibleItem = (text: string) =>
+      [...document.querySelectorAll(SEL.menuItem)].find((i) => i.querySelector(SEL.menuItemText)?.textContent?.trim() === text && (i as HTMLElement).offsetParent !== null);
+    // Construct ignores clicks on a menu item that has only just appeared (verified r506.4: an
+    // immediate click did nothing, after ~300 ms it works), so settle before clicking.
+    const waitFor = async (text: string) => {
+      let el: Element | undefined;
+      if (await this.until(() => !!(el = visibleItem(text)), 1500)) await sleep(300);
+      return el;
+    };
+    const main = document.querySelector(SEL.mainMenuButton);
+    if (main && !visibleItem("Project")) synthClick(main);
+    const project = await waitFor("Project");
+    if (project) synthClick(project);
+    const again = await waitFor(label);
+    if (again) synthClick(again);
+    else this.ui.toast(`Everyone's changes are in. Choose ${label} again to start it.`, undefined, 8000);
+  }
+
+  private async replay(fire: () => void | Promise<void>) {
     this.replaying = true;
     try {
-      fire();
+      await fire();
     } finally {
       this.replaying = false;
     }
@@ -171,6 +195,23 @@ export class PreviewSync {
     }
     return true;
   }
+}
+
+const PREVIEW_ITEM = /^(preview|remote preview|debug)\b/i;
+
+/** The preview control (toolbar button or menu item) an event landed on, if any. */
+function previewTarget(t: Element | null): Element | null {
+  if (!t?.closest) return null;
+  const item = t.closest(SEL.menuItem);
+  if (item) return menuLabel(item) !== null ? item : null;
+  return t.closest(SEL.previewControl);
+}
+
+/** For a Preview / Remote preview / Debug menu item: its label; otherwise null. */
+function menuLabel(el: Element): string | null {
+  if (!el.matches(SEL.menuItem)) return null;
+  const text = el.querySelector(SEL.menuItemText)?.textContent?.trim() ?? "";
+  return PREVIEW_ITEM.test(text) ? text : null;
 }
 
 function block(e: Event) {

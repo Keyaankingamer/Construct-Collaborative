@@ -93,8 +93,11 @@ export class StructureWatch {
     // A new or renamed item shows a placeholder name while its inline name editor is open.
     if (document.activeElement?.matches(SEL.treeEditInput)) return;
     const snap = snapshotProject();
-    if (!this.base) {
+    // No project before (start page) or none now (closed): that's opening/closing a project, not a
+    // structural edit, so just take the new state as the baseline.
+    if (!this.base || this.base.size === 0 || snap.size === 0) {
       this.base = snap;
+      this.candidate = null;
       return;
     }
     const key = [...snap].sort().join("\u0001");
