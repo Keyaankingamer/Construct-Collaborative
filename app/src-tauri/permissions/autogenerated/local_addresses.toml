@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-addresses"
+description = "Enables the local_addresses command without any pre-configured scope."
+commands.allow = ["local_addresses"]
+
+[[permission]]
+identifier = "deny-local-addresses"
+description = "Denies the local_addresses command without any pre-configured scope."
+commands.deny = ["local_addresses"]

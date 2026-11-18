@@ -1,0 +1,223 @@
+// Wire protocol shared by the extension core, the relay server and RoomCore.
+// See docs/ARCHITECTURE.md §12. Bump PROTOCOL_VERSION on any breaking change.
+import type { SheetDigest } from "./digest.js";
+
+export const PROTOCOL_VERSION = 1;
+export const CORE_VERSION = "0.1.0";
+export const DEFAULT_MAX_MEMBERS = 5;
+export const DEFAULT_PORT = 47800;
+
+/** Construct 3 account tier as detected from the editor UI. */
+export type C3Edition = "guest" | "free" | "paid" | "unknown";
+
+/** A collab identity. Deliberately NOT tied to the Construct account (owner decision). */
+export interface UserProfile {
+  id: string;
+  name: string;
+  /** Requested colour (hex). Server may assign a different one if taken. */
+  color?: string;
+}
+
+export interface ClientInfo {
+  c3Release: string; // e.g. "r506.4"
+  edition: C3Edition;
+  coreVersion: string;
+  caps: string[]; // enabled feature flags, e.g. ["presence", "events", "layout", "images"]
+}
+
+/** Tree path of an event row inside a sheet: index among siblings at each nesting level. */
+export type Path = number[];
+
+export type DocKind = "layout" | "eventsheet" | "other";
+export interface DocRef {
+  kind: DocKind;
+  name: string;
+}
+
+export type Cursor =
+  | { space: "layout"; layout: string; x: number; y: number }
+  | { space: "eventsheet"; sheet: string; path: Path | null; fx: number; fy: number }
+  | null;
+
+export interface TypingState {
+  sheet: string;
+  anchor: Path | null;
+  mode: "condition" | "action" | "edit" | "other";
+  stage: "object" | "ace" | "params";
+  objectName?: string;
+  aceName?: string;
+  params?: string[];
+}
+
+export interface Presence {
+  doc?: DocRef | null;
+  openDocs?: DocRef[];
+  cursor?: Cursor;
+  /** quads: per selected instance, [tlx,tly,trx,try,brx,bry,blx,bly] in layout coordinates. */
+  selLayout?: { layout: string; uids: number[]; quads?: number[][] } | null;
+  /** Box selection being dragged on a layout (two corners, layout coordinates). */
+  marquee?: { layout: string; x1: number; y1: number; x2: number; y2: number } | null;
+  selEvents?: { sheet: string; paths: Path[] } | null;
+  typing?: TypingState | null;
+  editingImagesOf?: string | null;
+  /** Digest of the event sheet this member has open (drift detection, see digest.ts). */
+  sheetDigest?: SheetDigest | null;
+  /** Digest of the layout this member has open (D17): hash of its instances at server seq `seq`. */
+  layoutDigest?: { layout: string; seq: number; hash: string; count: number } | null;
+  idle?: boolean | null;
+  /** Sync-before-preview: id of this member's open request. Everyone else pushes their unsent
+   *  changes, then answers with `syncAck` = that id (core/src/features/previewSync.ts). */
+  syncReq?: string | null;
+  syncAck?: string | null;
+}
+
+export interface Transform {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angle: number;
+  opacity?: number;
+  z?: number;
+}
+
+export interface FrameData {
+  blob: string; // sha-256 hash of PNG, fetched via blob.get
+  duration: number;
+  originX: number;
+  originY: number;
+  imagePoints: { name: string; x: number; y: number }[];
+  collisionPoly: number[] | null; // flat [x0,y0,x1,y1,...] normalised, null = default
+}
+export interface AnimData {
+  name: string;
+  speed: number;
+  loop: boolean;
+  pingPong: boolean;
+  repeatCount: number;
+  repeatTo: number;
+  frames: FrameData[];
+}
+
+/** C3 clipboard items ({"is-c3-clipboard-data":true,"type":"events","items":[...]}). Opaque to us. */
+export type EventItems = unknown[];
+
+export type EventOp =
+  | { k: "ev.insert"; sheet: string; path: Path; items: EventItems }
+  | { k: "ev.delete"; sheet: string; path: Path; count: number }
+  | { k: "ev.replace"; sheet: string; path: Path; items: EventItems }
+  | { k: "ev.sheetReplace"; sheet: string; items: EventItems };
+
+export type InstanceOp =
+  | { k: "inst.transform"; layout: string; gid: string; t: Partial<Transform> }
+  | { k: "inst.props"; layout: string; gid: string; props: Record<string, unknown> }
+  | { k: "inst.create"; layout: string; layer: string; gid: string; objectType: string; t: Transform; props?: Record<string, unknown> }
+  | { k: "inst.delete"; layout: string; gid: string }
+  /** Host's full view of a layout, sent when copies differ (late join / drift, D17). */
+  | { k: "inst.snapshot"; layout: string; insts: SnapshotInst[] };
+
+export interface SnapshotInst {
+  gid: string;
+  objectType: string;
+  layer: string;
+  t: Transform;
+  props?: Record<string, unknown>;
+}
+
+export type ImageOp = { k: "img.replace"; objectType: string; animations: AnimData[] };
+
+export type NoticeOp = { k: "struct.notice"; what: string };
+
+export type Op = EventOp | InstanceOp | ImageOp | NoticeOp;
+
+export interface MemberState {
+  sessionId: string;
+  user: UserProfile & { color: string };
+  role: "host" | "editor";
+  client: ClientInfo;
+  presence: Presence;
+}
+
+// ---------- client → server ----------
+export type ClientMsg =
+  | { t: "hello"; proto: number; secret?: string; user: UserProfile; client: ClientInfo; lastSeq?: number; /** room id lastSeq refers to */ roomId?: string }
+  | { t: "presence"; patch: Presence }
+  | { t: "op"; clientOpId: string; baseSeq: number; op: Op }
+  | { t: "lock.acquire"; key: string; ttlMs?: number }
+  | { t: "lock.release"; key: string }
+  | { t: "blob.put"; hash: string; mime: string; data: string }
+  | { t: "blob.get"; hash: string }
+  | { t: "ping"; ts: number };
+
+// ---------- server → client ----------
+export type RejectReason =
+  | "protocol"
+  | "secret"
+  | "full"
+  | "guest"
+  | "edition-mismatch"
+  | "version-mismatch"
+  | "bad-message";
+
+export type ServerMsg =
+  | {
+      t: "welcome";
+      sessionId: string;
+      you: { color: string; role: "host" | "editor" };
+      room: { id: string; name: string; edition: C3Edition | null; maxMembers: number; coreVersion: string | null };
+      members: MemberState[];
+      head: number;
+      locks: Record<string, string>;
+    }
+  | { t: "reject"; reason: RejectReason; message: string }
+  | { t: "join"; member: MemberState }
+  | { t: "leave"; sessionId: string }
+  | { t: "presence"; sessionId: string; patch: Presence }
+  | { t: "op"; seq: number; sessionId: string; clientOpId?: string; op: Op }
+  | { t: "op.reject"; clientOpId: string; reason: string }
+  | { t: "lock"; key: string; holder: string | null }
+  | { t: "lock.denied"; key: string; holder: string }
+  | { t: "blob"; hash: string; mime: string; data: string }
+  | { t: "blob.missing"; hash: string }
+  | { t: "resync"; reason: string }
+  | { t: "notice"; level: "info" | "warn" | "error"; text: string }
+  | { t: "pong"; ts: number };
+
+export function isEventOp(op: Op): op is EventOp {
+  return op.k.startsWith("ev.");
+}
+
+/** Minimal structural validation of an inbound client message (untrusted input). */
+export function parseClientMsg(raw: unknown): ClientMsg | null {
+  if (!raw || typeof raw !== "object") return null;
+  const m = raw as Record<string, unknown>;
+  const str = (v: unknown) => typeof v === "string";
+  const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  switch (m.t) {
+    case "hello": {
+      const u = m.user as Record<string, unknown> | undefined;
+      const c = m.client as Record<string, unknown> | undefined;
+      if (!num(m.proto) || !u || !str(u.id) || !str(u.name) || !c || !str(c.edition) || !Array.isArray(c.caps)) return null;
+      if ((u.name as string).length > 40 || (u.id as string).length > 80) return null;
+      return m as unknown as ClientMsg;
+    }
+    case "presence":
+      return m.patch && typeof m.patch === "object" ? (m as unknown as ClientMsg) : null;
+    case "op": {
+      const op = m.op as Record<string, unknown> | undefined;
+      if (!str(m.clientOpId) || !num(m.baseSeq) || !op || !str(op.k)) return null;
+      return m as unknown as ClientMsg;
+    }
+    case "lock.acquire":
+    case "lock.release":
+      return str(m.key) ? (m as unknown as ClientMsg) : null;
+    case "blob.put":
+      return str(m.hash) && str(m.mime) && str(m.data) ? (m as unknown as ClientMsg) : null;
+    case "blob.get":
+      return str(m.hash) ? (m as unknown as ClientMsg) : null;
+    case "ping":
+      return num(m.ts) ? (m as unknown as ClientMsg) : null;
+    default:
+      return null;
+  }
+}

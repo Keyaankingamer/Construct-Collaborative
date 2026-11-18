@@ -1,0 +1,169 @@
+import { describe, expect, it } from "vitest";
+import { RoomCore, type Out } from "../src/room.js";
+import { CORE_VERSION, PROTOCOL_VERSION, type C3Edition, type ClientMsg, type Op } from "../src/protocol.js";
+
+const hello = (id: string, edition: C3Edition = "paid", extra: Partial<Extract<ClientMsg, { t: "hello" }>> = {}): ClientMsg => ({
+  t: "hello",
+  proto: PROTOCOL_VERSION,
+  user: { id, name: id },
+  client: { c3Release: "r506.4", edition, coreVersion: CORE_VERSION, caps: [] },
+  ...extra,
+});
+const msgs = (outs: Out[], t: string) => outs.filter((o) => o.msg.t === t);
+
+function join(room: RoomCore, sid: string, edition: C3Edition = "paid") {
+  room.connect(sid);
+  return room.handle(sid, hello(sid, edition), 0);
+}
+
+describe("RoomCore hello rules", () => {
+  it("welcomes first member as host and assigns distinct colours", () => {
+    const room = new RoomCore();
+    const a = join(room, "A");
+    const b = join(room, "B");
+    const wa = msgs(a, "welcome")[0].msg as any;
+    const wb = msgs(b, "welcome")[0].msg as any;
+    expect(wa.you.role).toBe("host");
+    expect(wb.you.role).toBe("editor");
+    expect(wa.you.color).not.toBe(wb.you.color);
+    expect(wb.members.map((m: any) => m.sessionId)).toEqual(["A"]);
+  });
+  it("rejects guests unless allowed", () => {
+    expect(msgs(join(new RoomCore(), "G", "guest"), "reject")).toHaveLength(1);
+    expect(msgs(join(new RoomCore({ allowGuests: true }), "G", "guest"), "welcome")).toHaveLength(1);
+  });
+  it("requires the same Construct tier", () => {
+    const room = new RoomCore();
+    join(room, "A", "paid");
+    const r = msgs(join(room, "B", "free"), "reject")[0].msg as any;
+    expect(r.reason).toBe("edition-mismatch");
+    expect(msgs(join(room, "C", "unknown"), "welcome")).toHaveLength(1);
+  });
+  it("enforces max members (5 by default)", () => {
+    const room = new RoomCore();
+    for (const s of ["1", "2", "3", "4", "5"]) join(room, s);
+    expect((msgs(join(room, "6"), "reject")[0].msg as any).reason).toBe("full");
+  });
+  it("checks the room secret", () => {
+    const room = new RoomCore({ secret: "pw" });
+    room.connect("A");
+    expect((room.handle("A", hello("A"), 0)[0].msg as any).reason).toBe("secret");
+    expect(room.handle("A", hello("A", "paid", { secret: "pw" }), 0)[0].msg.t).toBe("welcome");
+  });
+  it("same collab user in two tabs keeps one colour; shared C3 account is irrelevant", () => {
+    const room = new RoomCore();
+    room.connect("tab1");
+    room.connect("tab2");
+    const c1 = (room.handle("tab1", hello("userX"), 0)[0].msg as any).you.color;
+    const c2 = (room.handle("tab2", hello("userX"), 0)[0].msg as any).you.color;
+    expect(c1).toBe(c2);
+  });
+});
+
+describe("RoomCore ops", () => {
+  it("transforms concurrent event ops and acks the sender", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    join(room, "B");
+    const a = room.handle("A", { t: "op", clientOpId: "a1", baseSeq: 0, op: { k: "ev.insert", sheet: "S", path: [0], items: [{}] } }, 0);
+    expect((a[0].msg as any).seq).toBe(1);
+    const b = room.handle("B", { t: "op", clientOpId: "b1", baseSeq: 0, op: { k: "ev.delete", sheet: "S", path: [0], count: 1 } }, 0);
+    const m = b[0].msg as any;
+    expect(m.op.path).toEqual([1]); // shifted past A's insert
+    expect(m.clientOpId).toBe("b1");
+  });
+  it("rejects image ops without the lock and accepts with it", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    const op: Op = { k: "img.replace", objectType: "Player", animations: [] };
+    expect(room.handle("A", { t: "op", clientOpId: "x", baseSeq: 0, op }, 0)[0].msg.t).toBe("op.reject");
+    room.handle("A", { t: "lock.acquire", key: "img:Player" }, 0);
+    expect(room.handle("A", { t: "op", clientOpId: "y", baseSeq: 0, op }, 0)[0].msg.t).toBe("op");
+  });
+  it("replays missed ops on reconnect", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    room.handle("A", { t: "op", clientOpId: "1", baseSeq: 0, op: { k: "struct.notice", what: "x" } }, 0);
+    room.connect("B");
+    const out = room.handle("B", hello("B", "paid", { lastSeq: 0 }), 0);
+    expect(msgs(out, "op")).toHaveLength(1);
+  });
+});
+
+describe("RoomCore locks", () => {
+  it("grants, denies, releases on disconnect and expires", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    join(room, "B");
+    expect(room.handle("A", { t: "lock.acquire", key: "k", ttlMs: 5000 }, 0)[0].msg).toEqual({ t: "lock", key: "k", holder: "A" });
+    expect(room.handle("B", { t: "lock.acquire", key: "k" }, 100)[0].msg.t).toBe("lock.denied");
+    expect(room.tick(6000)[0].msg).toEqual({ t: "lock", key: "k", holder: null });
+    room.handle("B", { t: "lock.acquire", key: "k" }, 7000);
+    const out = room.disconnect("B");
+    expect(out.some((o) => o.msg.t === "lock" && (o.msg as any).holder === null)).toBe(true);
+  });
+});
+
+describe("RoomCore restarts and persistence", () => {
+  const op: Op = { k: "ev.insert", sheet: "S", path: [0], items: [{ eventType: "comment", text: "x" }] };
+  const submit = (room: RoomCore, sid: string, id: string, baseSeq: number) =>
+    room.handle(sid, { t: "op", clientOpId: id, baseSeq, op }, 0);
+
+  it("exports and imports the op log so reconnecting clients get replays", () => {
+    const a = new RoomCore({ id: "room1" });
+    join(a, "A");
+    submit(a, "A", "1", 0);
+    submit(a, "A", "2", 1);
+    const b = new RoomCore();
+    b.importState(JSON.parse(JSON.stringify(a.exportState())), a.blobEntries());
+    expect(b.id).toBe("room1");
+    b.connect("A2");
+    const out = b.handle("A2", hello("A", "paid", { lastSeq: 1, roomId: "room1" }), 0);
+    expect((msgs(out, "welcome")[0].msg as any).head).toBe(2);
+    expect(msgs(out, "op").map((o) => (o.msg as any).seq)).toEqual([2]);
+  });
+
+  it("asks for a resync when the client is ahead of a restarted host", () => {
+    const room = new RoomCore({ id: "r" });
+    room.connect("A");
+    const out = room.handle("A", hello("A", "paid", { lastSeq: 7, roomId: "r" }), 0);
+    expect(msgs(out, "resync")).toHaveLength(1);
+  });
+
+  it("ignores lastSeq from a different room", () => {
+    const a = new RoomCore({ id: "one" });
+    join(a, "A");
+    submit(a, "A", "1", 0);
+    a.connect("B");
+    const out = a.handle("B", hello("B", "paid", { lastSeq: 0, roomId: "other" }), 0);
+    expect(msgs(out, "op")).toHaveLength(0);
+    expect(msgs(out, "resync")).toHaveLength(0);
+  });
+
+  it("counts persistent changes", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    const c0 = room.changes;
+    submit(room, "A", "1", 0);
+    room.handle("A", { t: "blob.put", hash: "h", mime: "image/png", data: "AAAA" }, 0);
+    expect(room.changes).toBe(c0 + 2);
+  });
+});
+
+describe("RoomCore late join (D17)", () => {
+  it("sends the latest images per object type to fresh joiners only", () => {
+    const room = new RoomCore({ id: "r" });
+    join(room, "A");
+    room.handle("A", { t: "lock.acquire", key: "img:Player" }, 0);
+    const img = (n: number): Op => ({ k: "img.replace", objectType: "Player", animations: [{ name: `v${n}`, speed: 1, loop: true, pingPong: false, repeatCount: 0, repeatTo: 0, frames: [] }] });
+    room.handle("A", { t: "op", clientOpId: "1", baseSeq: 0, op: img(1) }, 0);
+    room.handle("A", { t: "op", clientOpId: "2", baseSeq: 1, op: img(2) }, 0);
+    room.connect("B");
+    const fresh = msgs(room.handle("B", hello("B"), 0), "op");
+    expect(fresh).toHaveLength(1);
+    expect(((fresh[0].msg as any).op.animations[0].name)).toBe("v2");
+    room.connect("C");
+    const back = msgs(room.handle("C", hello("C", "paid", { lastSeq: 2, roomId: "r" }), 0), "op");
+    expect(back).toHaveLength(0);
+  });
+});

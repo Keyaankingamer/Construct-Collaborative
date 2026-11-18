@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.c3addon
+*.zip
+.DS_Store
+.env
+server/data/
+tools/devrelay/main.min.js
+construct-collab-data/
+
+app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/

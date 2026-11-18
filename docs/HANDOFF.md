@@ -1,0 +1,315 @@
+# HANDOFF — Construct Collab (read this first)
+
+> **For any AI or human picking this project up:** this file is the single source of truth for *what the project is, what's done, what's next, and how to continue*. Update the **Status board**, **Checklists** and **Handoff log** before you end a work session.
+
+---
+
+## 1. Project in one paragraph
+**Construct Collab** adds **Roblox Studio Team Create-style live collaboration** to the **Construct 3** game editor (`editor.construct.net`):
+- **Presence:** each collaborator has a colour, visible mouse cursors, coloured dots on the layouts and event sheets people have open, and remote selections.
+- **Live layout sync:** moves, resizes, property edits.
+- **Live event sheet sync:** added, changed and deleted events, selection highlights, and WhatsApp-style "…is adding a condition" bubbles with a live preview of the event being built.
+- **Image locks:** only one person edits a sprite's images at a time, and everyone receives the updated animations and frames afterwards.
+
+It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8, D9, D15 and D18):
+1. A **desktop app** (`app/`, Tauri v2, Windows + macOS, ~10 MB). It opens `editor.construct.net` in its own window (WebView2 on Windows, WKWebView on macOS) and injects the in-editor **collab core** (`core/`: DOM adapters, UI, sync) before any page script. Its native side owns the network connection (the editor's CSP blocks page WebSockets) and a WebSocket server for **hosting**. Its **home window** holds the profile, host/join, a status card, and runs the room authority (`RoomCore`) while hosting.
+2. A thin **Construct addon** (single-global plugin) that only **bridges the editor SDK** (`IProject`) to the core. Layout and image sync need it; presence and event sync work without it. The app installs it (drop → Construct's own Install dialog).
+3. Optional: the **headless host** (`server/`, `npx construct-collab host`) for an always-on machine; same protocol. Its `bridge` mode is now dev/testing only.
+
+### Owner decisions (2026-11-18)
+- **Collab identity ≠ Construct account.** Each collaborator has their own collab profile (id, name, colour) stored by the app (`config.json` in its data folder), so **two people sharing one Construct login can still collaborate**.
+- **Construct sign-in required, and tiers must match.** Guests are rejected. Everyone in a room must have the **same Construct tier** (free vs paid), detected from the editor UI. (A dev-only `--allow-guests` server flag exists for testing.)
+- **Hosting:** P2P preferred; requiring Tailscale/Radmin VPN to reach a host-run server is acceptable.
+- **Team size:** max **5** concurrent collaborators (server-enforced, configurable).
+- **Distribution:** aim for public release (Chrome Web Store + Construct Addon Exchange).
+- **Footprint:** ~~the extension should be the most "outside Construct" reach possible~~ (superseded 2026-11-18 by D20): **one desktop app instead of extension + exe + manual addon install**, as fast and light as possible, Windows and macOS.
+
+## 2. Status board
+| Area | Status |
+|---|---|
+| Research | ✅ **Done** (2026-11-17, C3 r506.4) → [RESEARCH.md](RESEARCH.md) |
+| Architecture / protocol design | ✅ Draft done → [ARCHITECTURE.md](ARCHITECTURE.md) (implementation notes at its top) |
+| UI design | ✅ Draft done → [UI-SPEC.md](UI-SPEC.md) |
+| Phase 0 spikes | 🟨 S5 (paste placement) ✅ and S6 (option A) ✅ verified live. S1/S2/S7/S9/S10/S13 need a **licensed account and/or the addon in a project**; still open |
+| Shared + server | ✅ Done. 68 tests passing across shared/server/core/app (`npx vitest run`) |
+| **Desktop app (D20)** | ✅ **Built and live-verified on Windows** (two copies side by side, 2026-11-18): home window, hosting (Rust socket server + `RoomCore` in the home window), joining, presence, **live event sync and drift repair**, room persistence, addon auto-install + restart + auto-rejoin, crash guard (D19), Construct Preview popups, downloads. Release installer: `npm run app:build` (NSIS, **1.5 MB**; app exe 4.7 MB). **Not yet verified:** the **macOS** build (CI job written; WKWebView behaviour unknown), signed-in accounts, two different PCs |
+| In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
+| Addon bridge | 🟨 Install via the app ✅ verified; `SDK.Plugins.ConstructCollab_Bridge` appears after restart ✅. **Not verified:** S1 (`__constructCollabSDK` once the object is in a project). Layout transform sync and image sync depend on it |
+| Image locks | 🟨 Written (+ "Notify me when free", late-join replay); animations-editor detection selectors are **guesses** (S9) |
+| Layout sync | 🟨 Written + unit-tested: transforms, create/delete (D13 ✕ markers), properties (ID discovery, 🧪), late-join snapshots (D17), drag-conflict toast. Needs the addon in a project to verify |
+| Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
+| Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
+
+Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+## 3. Document map
+| File | Purpose |
+|---|---|
+| `docs/HANDOFF.md` | You are here: overview, decisions, checklists, log |
+| `docs/RESEARCH.md` | Evidence: what Construct allows, verified live vs assumed, DOM selectors, CSP, clipboard format |
+| `docs/ARCHITECTURE.md` | Components, sync tiers, ops, protocol, algorithms, robustness |
+| `docs/UI-SPEC.md` | What every piece of UI looks like and how it behaves |
+| `docs/USER-GUIDE.md` | End-user guide: install, host, join, limits, troubleshooting |
+| `CLAUDE.md` / `AGENTS.md` | Short pointers for AI agents → this file |
+
+## 4. Key facts you must know (from research)
+1. **Addon editor scripts run in the editor's main window** (`globalThis.SDK`). An addon can touch the DOM and call the SDK.
+2. **The editor CSP blocks WebSockets** to anything (including `ws://localhost`). Only `fetch`/SSE to `http://localhost:*` and WebRTC get through. → Use the **extension** (v1) or a **companion app** (later).
+3. **The SDK can:** set instance transforms and properties, create instances and object types, read and write animations and frames, and add events. **It can't:** notify on changes, read selection, delete instances, list object types, create layouts or sheets, or edit or delete events.
+4. **Event sheets are DOM**, and Construct's event **clipboard is scriptable**: synthetic `copy`, `paste` and `Delete` plus synthetic row selection all work with **no user gesture** (verified). That's how events are read and written with full fidelity. Clipboard format: `{"is-c3-clipboard-data":true,"type":"events","items":[…]}`.
+5. **Events have no stable IDs** in the DOM or clipboard → address them by **tree path** with server-side path transform.
+6. **The layout view is one WebGL canvas.** Overlays are DOM on top. `ILayoutView.LayoutToClientDevice` exists; the status bar shows layout mouse coordinates.
+7. **The guest licence caps projects at 25 events.** Testing large sheets, and real use, needs licensed accounts.
+8. **Construct's minified internals change every release.** All DOM selectors live in the **SelectorRegistry** with startup self-tests (ARCHITECTURE §10).
+
+## 5. Decisions log (ADR-lite)
+| # | Decision | Why | Alternatives considered |
+|---|---|---|---|
+| D1 | The collab core lives in a **C3 plugin addon** (single-global, `SetCanBeBundled(true)`), bundled into the project | Only addons get `IProject`; bundling gives everyone the same core version; it carries room config | Core injected by the extension (version skew, no IProject) |
+| D2 | v1 transport = **Chrome MV3 extension** (content script ↔ SW ↔ offscreen doc WebSocket) | CSP blocks page WebSockets; extensions are proven on C3 (Refined C3) | Companion app (LNA prompt, install friction) → later; WebRTC (signalling problem) → experimental |
+| D3 | **Server-sequenced op log** + tree-path OT for events, LWW per field for instances, leases for locks | Construct is the real model and we can only drive it via the SDK or the clipboard; a central order is simplest and debuggable | Full CRDT (Yjs) of the project model: we'd have to mirror the entire C3 model; maybe later for presence only |
+| D4 | Event reads and writes go through Construct's **own clipboard pipeline** | Full fidelity, validation and undo come free; verified live | Rebuilding events via `IEventBlock` (add-only, lossy); parsing the DOM (lossy) |
+| D5 | Structural changes (add/rename layouts, sheets, types) = **checkpoint resync** in v1 | No SDK support; automation unverified | Context-menu automation (spike S8) |
+| D6 | TypeScript strict monorepo (pnpm, esbuild, vitest, Playwright, zod) | Shared protocol types across addon, extension and server | — |
+| D7 | Instances identified by `globalId = creatorUserId:localUid` + per-client UidMap; checkpoints re-align | SDK can't choose UIDs on create | Forcing identical UIDs (impossible via SDK) |
+
+| D8 | **Supersedes D1.** The collab core (DOM, UI, sync) lives in the **Chrome extension** (MAIN-world content script). The addon is a thin **SDK bridge** only | The SDK docs ("Editor scripts") explicitly say *do not access the editor DOM from addons* and that editor addons "are likely to be sandboxed" in future. Keeping DOM work out of the addon protects us. It also matches the owner's "extension = max reach" goal. Version skew is handled by exchanging versions in `hello` and refusing mismatches | Core in the addon (D1) |
+| D9 | Hosting = the **host runs `construct-collab host`** (Node). Peers connect via LAN/Tailscale/Radmin IP. The same binary has `bridge` mode (localhost HTTP+SSE ↔ upstream WS) = the companion app and test harness | Owner accepts VPN; zero cloud cost; one codebase | Managed cloud relay; WebRTC P2P (later phase, signalling unsolved) |
+| D10 | npm workspaces (not pnpm); TypeScript bundled by esbuild; vitest; no runtime deps except `ws` on the server | pnpm wasn't on PATH; fewer moving parts | pnpm |
+| D11 | Room authority (`RoomCore`) is a **pure TS module in `/shared`** with no I/O, so the Node server and a future in-extension P2P host can share it | Testable; enables P2P later | Logic inside the server only |
+| D12 | **Drift detection via digests in presence; the host's copy is canonical.** Each client publishes `presence.sheetDigest = {sheet, seq, rows}` for its open sheet when it has nothing in flight. Digests at the same seq must match; after 4 s of mismatch the host sends `ev.sheetReplace` (max once per 30 s per sheet). Non-hosts get a banner with "Send my copy to everyone" | Cheap (no extra protocol messages), doubles as the event-sheet part of the join flow (S12): a late joiner with an older sheet is repaired automatically | Server-side checkpoints (needs the server to understand events); asking the user every time |
+| D13 | **Remote instance deletes are marked, not performed.** The receiver draws a red dashed "✕ Deleted by Alice" box on the instance and toasts; when the user deletes it, nothing is re-broadcast | The SDK has no instance delete, and synthetic input on the layout view crashes Construct | Moving/hiding the instance (silently diverges the project); checkpoint resync only |
+| D14 | **Rows someone is editing are blocked for everyone else** (owner: minimal conflicts). Presence (`typing.anchor`) blocks trusted pointer/key input on that row and Delete/cut/paste on selections that include it or an ancestor; a server lock `ev:<sheet>:<path>` arbitrates simultaneous starts (loser's dialog is closed) | Owner decision | Visual hatch only |
+| D15 | Host ships as a **double-clickable Windows exe** (Node single executable application) that prompts for room name/password, plus the npm package | Easiest for non-developers | npm only |
+| D16 | Licence: **MIT** | Owner left it to us; standard for public dev tools | Apache-2.0, GPL |
+| D17 | **Late join / drift for layouts and images.** Layouts: each client publishes `presence.layoutDigest` (order-independent hash of gid, type, layer, rounded transform) for its open layout when idle; the host, after 4 s of mismatch at the same seq, sends `inst.snapshot` (max once per 20 s per layout) and receivers reconcile (move / create / ✕-mark). Images: `RoomCore` sends a **fresh** joiner the latest `img.replace` per object type from the log | Same pattern as D12, no new transport; fresh joiners usually opened an older project file | Full checkpoints of the project (no SDK for most of it) |
+| D18 | **Experimental in-browser P2P hosting**: the host's editor tab runs `RoomCore` (`p2p.ts` `P2PHub`); teammates connect over WebRTC data channels; signalling is a manual swap of two compressed codes (join code = SDP offer, reply code = SDP answer, all ICE candidates included). Default ICE server: one public STUN server (Chrome hides LAN IPs behind mDNS names). Messages >16 KB are chunked (`Framer`). The exe/Node host stays the recommended path | Owner prefers P2P; no install for anyone | Signalling server (cloud cost, privacy); TURN (cost) |
+| D19 | **Crash guard**: Construct shows its crash dialog for any page error or unhandled rejection, ours included. `guard.js` (MAIN world, document_start) stops errors whose stack points at our scripts before Construct's listener; plus `quiet()`/`every()` helpers so our timers and promises never throw into the page | A Construct Collab bug must never look like (or become) a Construct crash | Hoping for no bugs |
+| D20 | **Supersedes D2, D9 (hosting UI), D15 and D18, and moves D8's "core in the extension" to the app.** One **Tauri v2 desktop app** replaces the Chrome extension, the host exe and the manual addon install. The app loads `editor.construct.net` in its own webview and injects `core.js` (core + crash guard) as an initialization script; the core talks to the app over Tauri IPC (commands granted to the remote origin in `capabilities/editor.json`). Native side (Rust) = dumb pipes: one WebSocket client per editor window, a WebSocket server for hosting whose frames go to `RoomCore` running in the home window (TS, same code as the tests), and room files (`room.json` + content-addressed blobs) in the app's data folder. The addon is installed by dropping the `.c3addon` (embedded in `core.js`) on the editor, which opens Construct's own Install dialog; **we never click that security prompt for the user**. Browser-to-browser codes (D18) and the extension transport are removed; the Node host stays as an optional headless host | Owner: "streamline" three moving parts into one app with an installer that does the work, "as fast as possible, light, Windows and macOS". Tauri uses the system webview (~10 MB installer vs ~90 MB Electron) | Electron (heavy, but Chromium on macOS too); keeping the extension + a companion app; core inside the addon (Scirra says no DOM in editor scripts) |
+
+Add new decisions as D12, D13… Never silently reverse one; add a new row that supersedes it.
+
+## 6. Setup
+
+### Build and run (works now)
+Needs Node 20+ (`C:\Program Files\nodejs`), Rust stable (`~/.cargo/bin`) and, on Windows, the VS 2022 C++ build tools (installed 2026-11-18).
+```
+npm install
+npm run build            # dist/*.c3addon, app/dist/core.js (core + guard + embedded addon), app/dist/web/ (home), server/dist/cli.js, dist/npm/
+npm run app:dev          # build + `tauri dev`
+npm run app:build        # build + `tauri build` → app/src-tauri/target/release/bundle/nsis/*.exe (Windows) or dmg (macOS)
+npx vitest run           # unit + integration tests
+npx tsc -p tsconfig.json --noEmit
+npm run lint
+```
+- After changing `core/` or `app/web/`, run `npm run build` before `cargo build`: `core.js` is compiled into the binary (`include_str!`).
+- **Two collaborators on one PC:** run two copies with separate profiles (config, rooms and Construct sign-in): `CC_PROFILE=testA CC_ALLOW_GUESTS=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223 app/src-tauri/target/debug/construct-collab.exe`, and the same with `testB` / `9224`. `CC_ALLOW_GUESTS=1` lets signed-out editors into rooms you host (testing only).
+- **Driving the app from scripts:** `node tools/cdp.mjs <port> list | eval <urlPart> "<js>" | shot <urlPart> out.png | console <urlPart> [secs]` (Chrome DevTools Protocol into the WebView2 windows). The editor page matches `editor.construct`, the home window `tauri.localhost`.
+- **Headless host:** `node server/dist/cli.js host --name "My game" [--password pw] [--allow-guests]`.
+
+### Dev loop in a plain browser (no app, e.g. Claude's browser pane)
+The pane blocks `editor.construct.net` → `localhost` entirely (`ERR_BLOCKED_BY_CLIENT`). Inject `app/dist/core.js` via a `blob:` `<script>` with `window.__ccLoopback='host'|'client'` set first: the first tab runs `RoomCore` in-page, other tabs join over `BroadcastChannel`. `window.__constructCollab` exposes `{client, ui, events}`; `Alt+Shift+D` toggles debug logs. Without `__ccLoopback`/`__ccDevRelay` the core does nothing outside the app.
+
+### Original setup checklist
+- [ ] Node 20+, pnpm 9+, Chrome/Edge stable.
+- [ ] Construct 3: a licensed account recommended (25-event guest cap). Settings → enable **Developer Mode** (see the Addon SDK guide "Enabling Developer Mode").
+- [ ] `pnpm dev` should: build the addon in watch mode and serve it on `http://localhost:<port>` for C3 Developer Mode; build the extension into `extension/dist` (load unpacked); run the server on `ws://localhost:8787`.
+- [ ] Two browser profiles (or two Chrome windows with different profiles) to act as two collaborators.
+
+## 7. Checklists
+
+### Phase 0: Spikes (verify assumptions before building on them)
+Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (✅/❌ + notes), and update the Status board.
+- [ ] **S1** Single-global plugin: `ITypeBase` ctor runs on project open → can obtain `IProject`; find a project-closed signal (e.g. `Release()`).
+- [ ] **S2** A bundled addon auto-loads for a collaborator without it installed.
+- [ ] **S3** Extension bridge: page ↔ content script ↔ SW ↔ offscreen WebSocket; measure the round trip; survives SW suspension.
+- [ ] **S4** Is the event sheet DOM virtualised for long sheets? How to scroll to and select off-screen rows (licensed account).
+- [~] **S5** (placement ✅ verified: paste goes after the selected row as a sibling; undo/flicker still open) Paste placement rules (after / sub-event / inside group), select-all, move; copy round-trip latency; flicker-free selection save/restore; **undo stack behaviour with remote pastes**; intercepting Ctrl+Z.
+- [x] **S6** (option A ✅ verified live) Layout↔screen transform: option A (status bar + mouse) vs option B (CollabAnchor world plugin `Draw` → `ILayoutView`).
+- [ ] **S7** Programmatic instance select and delete in the layout view; layout clipboard JSON; synthetic paste into the layout.
+- [ ] **S8** Programmatic add/rename/delete of layout, event sheet and object type via the project-bar context menus.
+- [ ] **S9** Detect the animations/image editor opening and closing + object type name; programmatically close it.
+- [ ] **S10** Do SDK setters (`SetXY` …) redraw immediately and/or create undo entries? `CreateWorldInstance` signature.
+- [ ] **S11** Intercept saves via a File System Access API wrapper to capture `.c3p` / folder JSON.
+- [ ] **S12** Open a `.c3p` programmatically (synthetic drop) for one-click join.
+- [ ] **S13** Property IDs for instance variables, behaviours and common plugin properties via `Get/SetPropertyValue`.
+- [ ] **S14** NW.js desktop build compatibility (extension? companion?).
+
+### Next session (start here): owner test checklist
+The app is built and verified on one Windows PC with two copies. These need real accounts, a second PC, a project with the addon object, and a Mac. Fix whatever fails, then update RESEARCH/HANDOFF.
+1. **Install**: `npm run app:build`, run the NSIS installer from `app/src-tauri/target/release/bundle/nsis/`. First launch: name + colour, then Construct's addon Install prompt (click Install → Restart now).
+2. **Two PCs**: host on one ("Host a room"), join from the other with the Tailscale/Radmin/LAN address shown. Checks: Windows firewall prompt appears and allowing it works; reconnect after the host stops and re-hosts the same room name (room resumes); closing/reopening the Construct window rejoins; tier check with real free/paid accounts (`#userLicenseType` text for paid accounts is **unverified**: fix `editor.ts:getEdition`).
+3. **Sign-in and saving inside the app**: Construct account sign-in; save to a local folder / file / download; cloud saves (Google Drive etc. may refuse embedded sign-in: document what works).
+4. **Crash guard (D19)**: Construct's "Oops! Something went wrong" must never appear because of us (verified once in the app; keep an eye out).
+5. **Events**: add/edit/delete on both sides; row locks (open "Add action" on an event, try to click/delete it from the other side); Resync this sheet; long sheets with a licensed account (S4); undo after remote changes (S5).
+6. **Layouts (addon object in the project)**: S1 (`__constructCollabSDK` appears), move/resize/rotate sync, selection boxes (S13), create/delete (✕ markers), property edits (`discoverIds`: log `propIds`), late join (snapshot toast), drag conflict toast. **Never synthesise mouse events on the layout canvas.**
+7. **Images (S9)**: open a Sprite's animations editor, record the dialog id and caption, fix `SEL.imageEditorDialog` / `SEL.imageEditorCaption`; then lock, kick-out, "Notify me when free", and the image sync round trip.
+8. **macOS**: build via CI (`.github/workflows/ci.yml` job `app`, universal dmg) or `npm run app:build` on a Mac. Check: editor loads in WKWebView, core injects, IPC works, preview popups open (Tauri's own `window.webkit.messageHandlers` might confuse Construct's runtime the way `chrome.webview` did on Windows), synthetic clipboard paste applies remote events, downloads.
+9. **Preview button** (`SEL.previewControl` is a guess; F5 works) and theme sampling with a custom Construct theme.
+10. Later: code-sign (Windows) and notarise (macOS); auto-update (Tauri updater); publish (GitHub releases, Addon Exchange, npm); `blob.put` size limits for big images.
+
+### Phase 1: Skeleton and connectivity
+- [x] Monorepo scaffold (`/shared`, `/addon`, `/extension`, `/server`, `tools/`); npm workspaces; esbuild; vitest. CI: `.github/workflows/ci.yml` (typecheck, test, build, upload packages; ⬜ not run yet: no git repo). Lint: ESLint 9 + typescript-eslint (`npm run lint`, `eslint.config.mjs`), clean.
+- [x] `/shared`: protocol types + validator (`parseClientMsg`; zod dropped to keep the bundle small) + palette + RoomCore.
+- [x] Addon: single-global `ConstructCollab_Bridge`, SDK v2, no-op runtime; publishes the `IProject` (D8: no DOM). ⬜ live-verified.
+- [x] Core: `SelectorRegistry` + probes + **per-feature disable** (`health.ts` `FeatureHealth`, unit-tested): boot probes and runtime checks (sheet pane structure, clipboard copy output, layout status bar) turn a feature off after N consecutive failures, with a red banner naming the Construct release; disabled features are left out of `caps` in hello.
+- [x] Core: `Transport` interface + `ExtensionTransport` + `HttpTransport` + `LoopbackTransport` (dev/demo) + `WindowRelayTransport` (dev).
+- [x] Extension: MV3 manifest, content bridge, SW WebSocket (no offscreen doc), popup. ⬜ verified in real Chrome.
+- [x] Server: rooms, hello/welcome, presence fan-out, client heartbeat, colours, reconnect `lastSeq`, host + bridge modes.
+- [x] Milestone: two editors see each other in the collaborator strip with the right colours (loopback, verified live).
+
+### Phase 2: Presence
+- [x] Active document + open tabs (`ui-tab[title]`) → presence. ✅ live
+- [x] Project-bar dots (filled/hollow, max 3 + N), re-render resilient. ✅ live
+- [x] Tab dots (written; ⬜ visually checked).
+- [x] Layout remote cursors (S6 option A: status-bar mapping; target `.layoutScrollContainer`). ✅ live. Limitation: the viewer needs to have moved their own mouse over the layout once (and after scrolling) for the mapping.
+- [x] Layout remote selections (quads in presence; needs the SDK bridge). ⬜ verify.
+- [x] Event-sheet row path mapper (real DOM tree). ✅ live
+- [x] Event-sheet remote selections and cursors. ✅ live
+- [x] Typing indicator via dialog observers + ghost bubble with animated dots. ✅ live
+- [x] Live preview of the event being built (object ▸ ACE (params)). ✅ live
+- [x] Follow mode ✅ **live**: clicking Alice's avatar → "Following Alice" banner; Alice switched to Layout 1 → Bob's editor switched too; Esc stops. Opening a non-open doc by synthetic `dblclick` on its project-bar name ✅ live (2026-11-18).
+- [x] Theme sampler (`--cc-*`). ⬜ test with custom themes; ⬜ OKLCH contrast adjust not implemented.
+- [x] Idle detection (60 s).
+
+### Phase 3: Layout sync (needs the addon)
+- [x] UidMap + globalId scheme (D7): `features/instances.ts` `InstanceTracker` (unit-tested). Original instances = `uid:<n>`; session-created = `<userId12>.<tabNonce>:<uid>`; gid ↔ local UID maps on every client.
+- [x] Poll diff of the active layout's instances (60 ms while the pointer is down, else 250 ms) → `inst.transform` (written, ⬜ verified).
+- [x] Apply transforms via SDK with echo suppression (written, ⬜ verified; S10).
+- [x] Properties / instance variables (🧪 best effort, `features/props.ts`, unit-tested): property IDs aren't exposed for built-in plugins (`SDK.Plugins` is empty, properties-bar rows carry no IDs; verified r506.4), so IDs are **discovered** from the selected instance's properties-bar labels (kebab-case, or the raw label for instance variables) via `GetPropertyValue`. Edits on the selected instance → `inst.props`; new instances and snapshots carry `props`; colours are encoded as `{__color:[r,g,b,a]}`. ⬜ verify which built-in IDs this actually finds.
+- [x] Local create/delete detection (poll diff) → `inst.create` / `inst.delete`. Remote create via `IObjectType.CreateWorldInstance(layer)` + transform, adopted into the map (no echo); queued with a banner until we've seen that layout's `ILayout`. Remote delete → ✕ marker (D13). ⬜ all unverified live (needs the addon; S1/S7). ⬜ new instances don't carry properties/instance variables/animation yet.
+- [x] Remote cursor interpolation: `dom.ts` `Smoother` (exponential easing, snaps on jumps/pauses; unit-tested); event-sheet and layout overlays now redraw every animation frame.
+- [x] Simultaneous-drag conflict hint: toast when a remote transform hits the instance you are dragging (last change wins). ⬜ verify (needs the addon).
+
+### Phase 4: Event sheet sync
+- [x] LCS tree diff + capture via synthetic select → copy → restore selection. ✅ live
+- [x] Server sequencing + tree-path OT (unit-tested) + client ot.js outstanding/buffer. ✅
+- [x] Apply recipes: after-row paste, index-0 swap, empty sheet, empty container (parent rewrite, ⬜ verify), delete, replace. ✅ live (except the empty-container case)
+- [x] Queue for sheets not visible + banner; flush when visible.
+- [x] Before Preview (F5 or a `SEL.previewControl` click): capture unshared local edits now, and toast if collaborator changes are still queued for unopened sheets. ✅ F5 path **live** (toast listed the queued sheet). ⬜ the toolbar Preview button selector is still a guess.
+- [x] Row locks (D14): hatch on any row whose dialog someone has open; **trusted** pointer input on that row and Delete/Backspace/Ctrl+X on selections containing it (or an ancestor) are blocked with a toast; server lock `ev:<sheet>:<path>` (30 s TTL, refreshed every 1 s) arbitrates simultaneous starts and closes the loser's dialog (Escape, then Cancel/Close button). The anchor is the row the user last pressed (e.g. its "Add action" link), else the selected row. ✅ **live** (loopback, r506.4): hatch + bubble on Bob's side, Bob's real click blocked with a toast, Delete on a selected locked row blocked, Bob's dialog on the same row closed with a toast, lock released when Alice closed her dialog. Known gap: the holder defers remote ops while its dialog is open, so its anchor path can be off by the rows others inserted above it meanwhile.
+- [ ] Undo protection (S5 remainder).
+- [x] Manual drift repair: `__constructCollab.events.sendSheetReplace(sheet)` ✅ live; "Resync this sheet" button in the Collab panel.
+- [x] Automatic drift detection (D12, `shared/src/digest.ts`, `eventsheet.ts:driftCheck`) ✅ live: an unshared comment in Bob's sheet was detected and the host's copy restored within ~4 s.
+
+### Phase 5: Images
+- [x] Lock lease `img:<type>`, kick-out + toast, project-bar lock badge, presence (written).
+- [ ] Detection selectors (S9): **guessed**, must be verified.
+- [x] Serialise/apply animations, frames, origins, image points, collision polys via SDK (written, ⬜ verified).
+- [x] "Notify me when free": the lock kick-out is now a banner with a **Notify me when free** button; when the `img:<type>` lock clears, the banner goes and a 🔓 toast appears (written, ⬜ verify with S9).
+
+### Phase 6: Join, checkpoints, structure
+- [ ] Checkpoint capture (S11) or a manual "Upload checkpoint" button.
+- [x] Join flow (S12): event sheets via D12 drift repair; layouts via D17 snapshots (`InstanceTracker.digest/reconcile`, `LayoutSync.checkLayoutDrift/applySnapshot`); images via replay of the latest `img.replace` per type to fresh joiners. Unit-tested; ⬜ live (needs the addon).
+- [ ] Op-log compaction at checkpoints.
+- [x] Structural change detection (`features/structure.ts`): project-bar snapshot of layouts, event sheets, object types, families, timelines and flowcharts every 2 s; stable change + recent local input → `struct.notice` op ("added/deleted/renamed …") → banner for others. Skips while the inline rename box is focused. ✅ **live end to end** (Bob added "Layout 2" → Alice got the banner).
+
+### Phase 7: Hardening and release
+- [ ] Playwright e2e on editor.construct.net (note: needs a real browser profile that allows editor→localhost, or use loopback mode).
+- [ ] Nightly selector self-tests against C3 stable + beta.
+- [x] ~~**Windows host exe** (D15)~~ (superseded by the app, D20; build removed): `npm run build:exe` → `dist/construct-collab-host.exe` (Node SEA via `node --build-sea`, ~100 MB, CJS bundle `dist/exe/host.cjs`). Double-click = interactive host (room name, password, port), saves state next to the exe, keeps the window open on errors. ✅ smoke-tested (`host --port … --data …` answered `/health`). ⬜ not code-signed (SmartScreen warning); ⬜ only built on Windows (not in CI).
+- [x] Room persistence: `--data <dir>` (`RoomStore` in `server.ts`: `room.json` + content-addressed `blobs/`; debounced saves, save on close). Room has a stable `id` (welcome `room.id`, hello `roomId`): clients reconnecting to a restarted host get replays; a client ahead of the host gets `resync`; a client from another room starts fresh. 🐞 This also fixes a bug where, after a host restart, every edit was rejected as "baseSeq from the future". Tests in `room.test.ts` and `server.test.ts`.
+- [x] Licence: MIT (`LICENSE`, package.json files, npm package) (D16).
+- [x] npm package for the host: `npm run build` writes `dist/npm/` (`construct-collab`, self-contained `cli.js` with `ws` bundled; `npm pack --dry-run` OK). ⬜ publish (needs an npm account + a licence choice, §9).
+- [ ] Docker image for the headless host.
+- [ ] Security review.
+- [x] **Desktop app (D20)**: Tauri v2, `npm run app:build` → NSIS installer (Windows, current-user install, WebView2 bootstrapper); CI builds a universal macOS dmg. ⬜ code signing / notarisation; ⬜ auto-update.
+- [ ] Packaging: GitHub releases for the app, Addon Exchange (the addon), npm (headless host).
+- [x] User docs: `docs/USER-GUIDE.md` (install, host, join, what you see, limits, troubleshooting).
+- [x] ~~In-browser P2P host (D18)~~ (superseded by the app, D20; code removed): "Host in this tab" / "Join a browser host" in the Collab panel, code swap, `P2PHub` + `RtcClientTransport` + `DirectTransport` + `SwitchTransport` (`p2p.ts`, unit-tested). ✅ **live**: two editor tabs connected over WebRTC with no server running, event sync worked. ⬜ test across two PCs/networks (STUN-only: symmetric NATs need TURN); ⬜ the room ends when the host tab closes (no persistence).
+
+## 8. Conventions
+- TypeScript strict. Every inbound network message is validated (`parseClientMsg`) on the server.
+- **No editor DOM selector outside `core/src/selectors.ts`.** Each entry records the C3 release it was verified on.
+- **Never dispatch synthetic mouse events on the layout canvas / `.layoutScrollContainer`**: it crashes Construct. Synthetic clicks are fine in the event sheet and project bar.
+- Never use `innerHTML` with collaborator-provided text (names, notices). Colours are validated hex before going into SVG.
+- All injected elements carry `data-cc` and live under `#cc-root` where possible.
+- Never apply an op without validating the target; on doubt → toast + resync.
+- Logs: `console.debug('[CC]', …)`, toggled with `Alt+Shift+D` (`globalThis.__ccDebug`).
+- Commits: conventional commits (`feat(extension): …`, `fix(server): …`).
+
+## 9. Open questions for the project owner
+Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
+Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
+
+## 10. Handoff log
+
+### 2026-11-18 · Implementation session 3 (Claude Opus 5.5): one desktop app (D20)
+Owner asked to streamline extension + host exe + manual addon into **one app with an installer**, then "as fast as possible, light, Windows and macOS" → **Tauri v2** (owner installed Rust + VS C++ build tools).
+- **Restructure:** `extension/` removed. Its in-page code moved to `core/` (`core/src` = old `extension/src/main`, tests in `core/test`). New `core/src/app.ts` (Tauri IPC bridge), `core/src/addon.ts` (install via drop, state detection), `AppTransport` in `transport.ts` (Extension/Http transports and `p2p.ts` deleted). The in-editor panel no longer has a connect form: hosting/joining live in the home window ("Host or join a room" / "Collab window" buttons, Leave room, addon hints).
+- **App** (`app/`): `src-tauri/src/lib.rs` (windows, `net_*` client sockets, `host_*` server sockets, `room_*` persistence, `local_addresses`, config), `build.rs` (command ACL list), `capabilities/` (home: everything; editor: only its own commands, remote origin), `web/` (home UI, `hub.ts` = RoomCore host, `util.ts`). Icons generated with `tauri icon` from `node tools/build.mjs --icons`.
+- **Build:** `tools/build.mjs` builds the addon first, embeds it (base64) in `core.js`, appends `//# sourceURL=cc://construct-collab/core.js` (crash guard matches it), builds the home page and the optional npm host. The SEA exe build is gone (D15 superseded). CI: check job + Windows/macOS installer jobs.
+- **Verified live (Windows, two app copies, guest accounts with CC_ALLOW_GUESTS):** host/join, presence, live event insert A→B, host drift repair to a background window, `struct.notice` banner, room.json saved, addon drop → Construct Install dialog → restart banner → reload → plugin present → auto-rejoin, crash guard (our error: no dialog; control error: Construct's dialog), window.open popups with opener, Construct **Preview** (after the `chrome.webview` fix), downloads, File System Access present.
+- **Bugs found and fixed:** a signed-out (guest) editor could join because the account check only ran at hello and Construct briefly shows other account text while loading (the core now waits for a known edition before hello and rejoins whenever the detected edition changes, which also lets a rejected guest in automatically after signing in; verified: guest → "Sign in…" banner); window creation from a sync command deadlocked (made `open_editor` async); first-run addon prompt fired under Construct's welcome dialog (now waits for no open dialog and only counts once the Install dialog appeared); Preview hung on "Please wait, loading…" because the runtime saw WebView2's `chrome.webview` (popups now delete it).
+- **Not verified:** macOS, signed-in/paid accounts, two PCs/firewall, addon object in a project (layout/image sync), cloud saves inside the app. → §7.
+
+Append one entry per work session (newest first). Keep it short: what changed, what's next, gotchas.
+
+### 2026-11-18 · Implementation session 2 (Claude Opus 5.5)
+**Summary:** the whole feature list is built (owner decisions D14–D16 plus D12–D19). Live-verified in two editor tabs: drift repair, row locks, structure notices, follow mode, F5 warning and P2P hosting. Layout/image features and the real extension transport await owner testing (§7 checklist). 67 tests, lint and typecheck clean; `dist/` has the extension zip, the .c3addon, the Windows host exe and the npm package.
+- ✅ ESLint (`npm run lint`, in CI), all findings fixed.
+- ✅ D18 P2P browser hosting (live-verified between two tabs). ✅ D19 crash guard: found that an unhandled rejection from our code (clipboard write without focus) made Construct show its crash dialog; all timers/promises now go through `every()`/`quiet()`, and `guard.js` runs at document_start.
+- ✅ Follow mode and the F5 preview hook verified live.
+- ✅ Instance property sync (best effort, ID discovery): `features/props.ts`, wired into `layout.ts`.
+- ✅ D17 late join for layouts (digest + host snapshot + reconcile) and images (fresh-join replay). New op `inst.snapshot`, presence `layoutDigest`.
+- 🐞 Fixed: dialogs opened from a row's "Add action" link had no anchor (Construct doesn't select the row), so nothing was locked. Now uses the last pressed row.
+- ✅ Owner decisions D14 (block rows others are editing), D15 (Windows exe host), D16 (MIT). Implemented all three, plus room persistence/identity (fixes the host-restart "baseSeq from the future" bug) and the drag-conflict hint. `docs/USER-GUIDE.md` updated (exe, locks, saved rooms).
+- ✅ `docs/USER-GUIDE.md`; `dist/npm/` host package (built by `tools/build.mjs`).
+- ✅ Live re-check on the new build (loopback, r506.4): event sync with health gating, no false "turned off" banners, structure notice end to end.
+- 🐞 Fixed: an `ev.sheetReplace` of an **empty** sheet pasted `items: []`, which throws inside Construct ("array is empty"). Empty pastes are now skipped (✅ re-verified live: empty host sheet repaired Bob's copy with no error).
+- ✅ Smooth remote cursors (`Smoother`, overlays redraw per frame).
+- ✅ Image locks: "Notify me when free" banner/button (`images.ts`).
+- ✅ Per-feature disable on selector/self-test failures (`extension/src/main/health.ts`, wired into eventsheet/layout/images/index).
+- ✅ Layout instance create/delete sync (written + unit-tested, not live-verified): `features/instances.ts`, `layout.ts` (poll via `instancesOn`, `applyCreate`, `retryPendingCreates`, `drawPendingDeletes`), `.cc-delmark` style, SDK typings for `ILayout`/`ILayer`/`CreateWorldInstance`. Decision D13.
+- ✅ Automatic event-sheet drift detection + host auto-repair (D12). New `shared/src/digest.ts` (+ tests), `presence.sheetDigest`, `CollabClient.pendingEventOps`, `eventTree.ts:sheetDigestRows`, `eventsheet.ts:driftCheck`. Live-verified in loopback.
+- ✅ "Resync this sheet" button in the Collab panel (UI hooks `activeSheet`/`onResyncSheet`). `sendSheetReplace` now restores the user's selection.
+- ✅ Preview hook in `index.ts` (F5 / `SEL.previewControl`): flushes local edits, warns about queued remote ones.
+- ✅ Structure notices: `features/structure.ts` (+ `extension/test/structure.test.ts`). Gotchas (verified r506.4): the project-bar tree nests as `ui-tree > ui-treeitem-children > ui-treeitem` with child containers as **siblings** of their item (not descendants); collapsed folders keep their items in the DOM; a new item sits in rename mode with name "." while `input.tree-edit-text` is focused.
+- ✅ CI workflow `.github/workflows/ci.yml` (Node 22: `npm ci`, typecheck, test, build, upload the `.c3addon` + extension zip). Removed the broken `npm run dev` script (`tools/dev.mjs` never existed).
+- Gotcha: comment clipboard items use `eventType: "comment"`, not `type`. A malformed paste makes Construct show a modal "cannot be pasted" error.
+
+### 2026-11-18 · Implementation session 1 (Claude Opus 5.5)
+**Summary:** everything is scaffolded and built. Presence, event-sheet sync and layout cursors are live-verified between two editor tabs (loopback). The extension transport, addon bridge, layout instance sync and image locks are written but unverified (blocked by the sandboxed test browser). Start with "Next session" in §7.
+- Toolchain: Node v26 at `C:\Program Files\nodejs` (in Git Bash: `export PATH="/c/Program Files/nodejs:$PATH"`). npm workspaces; `npm install` done.
+- ✅ `shared/src/protocol.ts`: all message and op types, `parseClientMsg` validator.
+- ✅ `shared/src/eventOT.ts`: tree-path OT (`transformPath`, `transformEventOp`, `transformList`, `transformRemoteAgainstPending`). Convergence tests in `shared/test/eventOT.test.ts`. Gotcha: split deletes must be emitted highest-index-first.
+- ✅ `shared/src/room.ts`: `RoomCore` (hello rules: guests rejected, same-tier, max 5, secret, same core version; colours; host role; presence fan-out; server-side OT; locks with TTL; blobs; replay on reconnect).
+- ✅ `server/src/server.ts` + `cli.ts`: `host` mode (RoomCore over WebSocket `/ws` **and** HTTP+SSE bridge `/bridge/open|<id>/events|<id>/send`), `bridge` mode (localhost HTTP+SSE → upstream WS = companion app), `/health`, static `--serve /prefix/=dir` (for C3 Developer Mode addon files). CORS + `Access-Control-Allow-Private-Network`. Integration test `server/test/server.test.ts` (ws + sse + bridged clients in one room).
+- Run tests: `npx vitest run` (27 passing).
+- ✅ (written, typecheck clean, **not yet live-verified**) extension core `extension/src/main/`:
+  - `selectors.ts` (the selector registry), `dom.ts`, `editor.ts` (tier/release/tabs/active doc)
+  - `transport.ts` (Extension postMessage + HTTP/SSE), `client.ts` (session, presence, ot.js-style outstanding/buffer OT)
+  - `ui/` (theme sampler, styles, collaborator strip + panel, toasts, banners, project-bar/tab dots)
+  - `features/eventTree.ts` (DOM → tree, LCS tree diff), `features/eventsheet.ts` (capture via synthetic copy, apply via select+paste/cut/delete recipes, selection/cursor/typing presence, overlays)
+  - `features/layout.ts` (status-bar layout↔screen mapping, cursors, selection quads, SDK transform sync)
+  - `features/images.ts` (image locks + SDK animation serialise/apply; **editor-detection selectors unverified, S9**)
+  - `sdk.ts`, `index.ts` (boot, follow mode, idle, doc presence)
+- ✅ Extension shell: `extension/src/content.ts` (ISOLATED bridge), `sw.ts` (WebSocket per tab, 20 s ping), `popup.ts` + `static/popup.html`, `static/manifest.json` (MV3, MAIN-world content script). Offscreen document dropped: the SW holds the socket (Chrome ≥116).
+- ✅ Addon `addon/` (plain JS, SDK v2): single-global `ConstructCollab_Bridge`. Publishes `globalThis.__constructCollabSDK = { project }`. No DOM access.
+- ✅ `tools/build.mjs`: esbuild bundles → `server/dist/cli.js`, `extension/dist/*`; PNG icons generated; packages `dist/construct-collab-bridge.c3addon` and `dist/construct-collab-extension.zip`. `npm run build`; `npx tsc -p tsconfig.json --noEmit` is clean.
+- ✅ **LIVE-VERIFIED in two editor tabs (Alice host / Bob client, loopback mode), r506.4:**
+  - Presence: collaborator strip (avatars + "Live · 2"), project-bar dots (filled = active doc, hollow = background tab), remote event-sheet cursor with name tag, remote row-selection highlight.
+  - Event sync both ways: block + sub-event + comment insert; delete; comment + global variable insert in one op; and on the apply side: insert at index 0 (paste-after + cut/paste swap), nested insert `[1,1]`, replace. Drift repair via `events.sendSheetReplace(sheet)` (host) brought a diverged sheet back in line.
+  - Gotchas fixed:
+    - Construct keeps hidden `dialog[open]` elements, and in background tabs the close fade can stall at opacity 0. "Is a dialog open?" therefore uses `isShown()` (size + display + visibility + opacity).
+    - Construct finishes rendering pasted rows a moment later, which caused echo ops. Row signatures now skip UI-only parts ("Add action", expanders), and there's a 600 ms quiet window after applying (**known risk**: a genuine local edit inside that window isn't shared until drift repair).
+    - Selecting a parent marks its children `[selected]`; we report only the parent.
+- **How to test in a sandboxed browser** (the Claude browser pane blocks editor→localhost): see "Dev loop" in §6.
+- Verified live during this session (r506.4): event clipboard JSON for `variable`, `group` (with `children`), `comment`, nested `block.children` all paste fine. **Paste inserts after the selected row as a sibling**; Escape deselects; paste with no selection appends at the sheet end; synthetic `cut` works (its JSON includes `sid` for variables). Event DOM is a real tree (`.eventChildrenWrap > .eventChildrenContainer`). `#userAccountName` / `#userLicenseType` give the tier. Main tabs have `title="Layout: X\n…"`.
+
+### 2026-11-17 · Research session (Claude Opus 5.5)
+- Created the docs (`RESEARCH.md`, `ARCHITECTURE.md`, `UI-SPEC.md`, this file). No code yet.
+- Verified live in C3 r506.4:
+  - addon scripts run in the main window
+  - the full SDK method list
+  - the CSP network matrix
+  - event sheet DOM + dialog IDs
+  - synthetic copy/paste/delete/select of events working without a user gesture
+  - layout status bar DOM
+  - project bar and tab DOM
+- Gotchas:
+  - The guest session caps a project at 25 events.
+  - Synthetic `dblclick` on the layout canvas did nothing (real input works). Layout automation needs spike S7.
+  - Construct.net docs sit behind Cloudflare and rate-limit fast fetching. The SDK repo on GitHub is easier to read.
+  - Real `Ctrl+C` via automation doesn't trigger the native copy command; use synthetic `ClipboardEvent`s.
+- **Next:** Phase 0 spikes S1, S3, S5 (most critical) + monorepo scaffold.

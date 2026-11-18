@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-host-drop"
+description = "Enables the host_drop command without any pre-configured scope."
+commands.allow = ["host_drop"]
+
+[[permission]]
+identifier = "deny-host-drop"
+description = "Denies the host_drop command without any pre-configured scope."
+commands.deny = ["host_drop"]

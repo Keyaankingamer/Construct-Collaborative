@@ -1,0 +1,69 @@
+# Construct Collab: user guide
+
+Work on one Construct 3 project with up to 5 people at once, Roblox Team Create style: everyone gets a colour, a live cursor and presence dots, and event sheet changes appear on everyone's screen as they're made.
+
+> Unofficial third-party tool, not affiliated with Scirra. Early version: keep backups of your project (or use Git) while you try it.
+
+## What you need
+- **Windows 10/11 or macOS 12+.** Install the **Construct Collab** app (one small installer, no admin rights needed on Windows).
+- **A Construct 3 account.** You sign in inside the app's Construct window, the same as on the website. Guests can't join, and everyone in a room must have the **same account tier** (all free or all paid).
+- **A way to reach the host's computer:** the same home/office network, or everyone on **Tailscale** or **Radmin VPN** (both free).
+- **The same project** on every computer to start with (from a shared folder, cloud save or Git), opened before or after joining.
+
+## 1. Install
+- **Windows:** run `Construct Collab_<version>_x64-setup.exe`. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info → Run anyway**.
+- **macOS:** open the `.dmg` and drag Construct Collab into Applications. The first time, right-click the app → **Open** (it isn't notarised yet).
+
+Open the app. The **Construct Collab** window asks for your name and colour (what teammates see, separate from your Construct account).
+
+**The addon.** The first time Construct opens in the app, Construct asks to install the **Construct Collab** addon: click **Install**, then **Restart now**. Layout and image sync need it. Then, once per project, add the object: right-click a layout → **Insert new object → Construct Collab**, and save. Everyone who opens that project gets it automatically.
+
+## 2. Host a room (one person)
+In the Construct Collab window: **Host a room** → room name, password (recommended) → **Start hosting**. Construct opens.
+
+The window lists your addresses, for example `100.101.102.103 (Tailscale)`, `26.1.2.3 (Radmin VPN)` or `192.168.1.20 (Same network)`. **Copy** the one your teammates can reach and send it to them with the password. Keep the app open while you work; you can close the Construct Collab window (it stays available from the **Collab** pill in Construct).
+
+When Windows asks whether to let Construct Collab through the firewall, allow it on **private networks**.
+
+The room is saved on your computer. If you stop hosting (or restart your PC), host again with the **same room name** and everyone carries on where they left off.
+
+## 3. Join a room (everyone else)
+In the Construct Collab window: **Join a room** → paste the host's address and the password → **Join room**. Construct opens and connects. Your recent addresses are remembered.
+
+## What you'll see
+| Where | What |
+|---|---|
+| Top bar in Construct | Everyone's avatar in their colour, and the **Live · N** pill. Click an avatar to **follow** them (your view follows their tabs; press **Esc** to stop). Click the pill for the room panel: who's where, **Resync this sheet**, **Collab window**, **Leave room**. |
+| Project bar and tabs | Coloured dots on the layouts and event sheets people have open (filled = looking at it now). A 🔒 badge on objects whose images someone is editing. |
+| Event sheets | Live cursors and coloured highlights on the events others select. A "Sam is adding a condition •••" bubble while they're in the Add condition/action dialogs, with a live preview of the event they're building. Their changes appear on your sheet as soon as they're made, with a brief colour flash. |
+| Layouts | Live cursors and coloured boxes around the objects others select. Moved, resized and rotated objects update for everyone. New objects appear for everyone. |
+| Images | Only one person at a time can edit an object's images. If someone else is, the editor closes with a banner; click **Notify me when free**. When they finish, the new images and animations are copied to everyone. |
+| Construct Collab window | Your profile, hosting details, and a status card: is Construct open and signed in, is the addon working, and the room connection. |
+
+## Things to know
+- **Event changes to sheets you don't have open** wait and are applied when you open that sheet (a banner tells you). Before you **preview (F5)**, you'll get a warning if any are still waiting.
+- **Out-of-sync sheets fix themselves:** if your copy of a sheet differs from others', the host's copy is sent to everyone within a few seconds. You can also click **Resync this sheet** in the room panel.
+- **Deleting objects in a layout:** Construct doesn't let addons delete objects, so when someone deletes one, it gets a red **✕ Deleted by …** box on your screen. Select it and press **Delete**.
+- **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts doesn't sync live yet.** Others get a banner. The person who made the change should save and share the project, and everyone reloads it.
+- **Events someone else is editing are locked.** While a teammate has the condition/action dialog open on an event, that row is hatched in their colour and you can't click, edit or delete it until they're done.
+- **Two people dragging the same object:** the last change wins, and you'll see a note when it happens.
+- **Undo** only undoes your own last change on your own machine. If you undo, others will see the result as a new change.
+- **Saving:** save the project from Construct as usual (to a folder, a file, or a download). Cloud saves that need a Google sign-in may not work inside the app; save to a local folder (synced with Dropbox/OneDrive/Git if you like) instead.
+- **You can still use Construct in your normal browser** for solo work. Collaboration happens in the app's Construct window.
+- Construct updates can change the editor. If something Construct Collab relies on changes, that feature turns itself off with a red banner instead of misbehaving: update the app.
+
+## Advanced: a host that's always on
+To run a room on a server or an always-on PC without the app: `npx construct-collab host --name "My game" --password "…"` (Node.js 20+). Teammates join its address from the app as usual.
+
+## Troubleshooting
+| Message or problem | Fix |
+|---|---|
+| "Sign in to your Construct 3 account" | Sign in (top right in the app's Construct window). Guests can't join. |
+| "Everyone in this room uses a free/paid account" | Everyone needs the same tier. |
+| "Room is full" | Max 5 people. |
+| "Wrong room password" | Ask the host for the password. |
+| "Can't reach … (timed out)" | Check the host is still hosting (their Construct Collab window says "is live"), that you used an address you can reach (try pinging it), and that their firewall allowed Construct Collab. On Tailscale/Radmin, both computers must be connected. |
+| "Port 47800 is already in use" | Another host is already running on this computer (maybe a second copy of the app, or `npx construct-collab`). Close it or enter another port, and tell teammates to add `:port` to the address. |
+| Layouts or images don't sync | The status card says what's missing: install the addon, or add the Construct Collab object to the project. |
+| Event sheets look different | Click **Resync this sheet** in the room panel (sends your copy to everyone). |
+| A red "… is turned off" banner | Construct changed something the app relies on. Update Construct Collab. |

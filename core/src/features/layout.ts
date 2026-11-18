@@ -1,0 +1,551 @@
+// Layout view collaboration: remote cursors + selection boxes (DOM overlay on the WebGL canvas),
+// and instance transform sync through the SDK bridge addon (if the project includes it).
+//
+// Layout ↔ screen mapping (RESEARCH §6, spike S6 option A): the status bar shows the mouse position
+// in layout coordinates. Pairing it with the pointer's client position gives an affine map
+// client = o + layout * s, solved from two samples (s also cross-checked against "Zoom: N%").
+import { textOn, type InstanceOp, type MemberState, type Transform } from "@cc/shared";
+import type { CollabClient } from "../client.js";
+import { SEL } from "../selectors.js";
+import { h, isVisible, nextFrame, quiet, Smoother, throttle, uuid } from "../dom.js";
+import { findLayoutPane, getActiveDoc, getObjectTypeNames } from "../editor.js";
+import type { UI } from "../ui/ui.js";
+import { cursorEl } from "./eventsheet.js";
+import { getSdk, type SdkBridge, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
+import { InstanceTracker, type TrackedInst } from "./instances.js";
+import { health } from "../health.js";
+import { diffProps, discoverIds, readProps, writeProps } from "./props.js";
+import { isDrag, marqueeRect, pointInQuad } from "./marquee.js";
+
+const makeColor = (r: number, g: number, b: number, a: number) => {
+  const C = (globalThis as { SDK?: { Color?: new (r: number, g: number, b: number, a: number) => unknown } }).SDK?.Color;
+  return C ? new C(r, g, b, a) : { r, g, b, a };
+};
+
+interface ViewMap {
+  ox: number;
+  oy: number;
+  s: number;
+  ts: number;
+}
+type Sample = { cx: number; cy: number; lx: number; ly: number };
+
+export class LayoutSync {
+  private maps = new Map<string, ViewMap>();
+  private samples = new Map<string, Sample[]>();
+  private overlay: HTMLElement;
+  private tracker: InstanceTracker;
+  private layouts = new Map<string, SdkLayout>(); // ILayout objects seen via instances
+  private raw = new Map<number, SdkWorldInstance>(); // instances on the active layout (last poll)
+  private smooth = new Smoother();
+  private mySelUid: number | null = null;
+  // property sync (🧪): discovered property IDs per object type, last values of the selected instance
+  private propIds = new Map<string, Set<string>>();
+  private propLabelsKey = "";
+  private selProps: { uid: number; values: Record<string, unknown> } | null = null;
+  // layout drift / late join (D17)
+  private publishedDigest = "";
+  private layoutDrift: { key: string; since: number } | null = null;
+  private lastSnapshotSent = new Map<string, number>();
+  private lastConflictToast = 0;
+  private pointerDown = false;
+  private lastPoll = 0;
+  // local box selection being dragged (see marquee.ts)
+  private drag: { layout: string; lx: number; ly: number; cx: number; cy: number; box: boolean | null; sent: boolean } | null = null;
+
+  constructor(
+    private client: CollabClient,
+    private ui: UI,
+  ) {
+    this.overlay = h("div", { className: "cc-layer" });
+    ui.root.append(this.overlay);
+    // Creator id for instances made this session: collab user + per-tab nonce (no ":" allowed).
+    this.tracker = new InstanceTracker(`${client.settings.userId.replace(/[^\w-]/g, "").slice(0, 12)}.${uuid().slice(0, 6)}`);
+    this.installCursor();
+    client.on("op", (op, sid) => {
+      if (op.k.startsWith("inst.")) this.applyRemote(op as InstanceOp, sid);
+    });
+    const loop = () => {
+      try {
+        this.draw();
+        this.poll();
+      } catch (e) {
+        console.debug("[CC] layout loop", e);
+      }
+      requestAnimationFrame(loop); // poll() is time-gated itself
+    };
+    requestAnimationFrame(loop);
+  }
+
+  // ------------------------------------------------------------------ mapping + local cursor
+  private statusOf(pane: Element) {
+    const mouse = pane.querySelector(SEL.layoutStatusMouse)?.textContent ?? "";
+    const m = /\((-?[\d.]+),\s*(-?[\d.]+)\)/.exec(mouse);
+    const z = /Zoom:\s*([\d.]+)%/.exec(pane.querySelector(SEL.layoutStatus)?.textContent ?? "");
+    return { lx: m ? +m[1] : NaN, ly: m ? +m[2] : NaN, zoom: z ? +z[1] / 100 : NaN };
+  }
+
+  private installCursor() {
+    const send = throttle((layout: string, x: number, y: number) => {
+      this.client.setPresence({ cursor: { space: "layout", layout, x, y } });
+    }, 50);
+    const onMove = async (e: PointerEvent) => {
+      if (!health.enabled("layout")) return;
+      const t = e.target as Element;
+      const area = t.closest?.(SEL.layoutScroll) ?? t.closest?.(SEL.layoutCanvasWrap);
+      const pane = area?.closest(SEL.layoutPane);
+      if (!pane) return;
+      const layout = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+      if (!layout) return;
+      const cx = e.clientX, cy = e.clientY;
+      await nextFrame(); // let Construct update its status bar
+      const st = this.statusOf(pane);
+      if (!Number.isFinite(st.lx)) {
+        // the pointer is over the layout, so the status bar must show "Mouse: (x, y)"
+        health.fail("layout", "layout status bar mouse position not found", 40);
+        return;
+      }
+      health.ok("layout");
+      this.addSample(layout, { cx, cy, lx: st.lx, ly: st.ly }, st.zoom);
+      if (!this.client.live) return;
+      send(layout, st.lx, st.ly);
+      // box selection: share the rectangle while the drag lasts
+      const d = this.drag;
+      if (d && d.layout === layout && d.box && (d.sent || isDrag(d.cx, d.cy, cx, cy))) {
+        d.sent = true;
+        sendBox(layout, d.lx, d.ly, st.lx, st.ly);
+      }
+    };
+    const sendBox = throttle((layout: string, x1: number, y1: number, x2: number, y2: number) => {
+      if (this.drag?.sent) this.client.setPresence({ marquee: { layout, x1, y1, x2, y2 } });
+    }, 50);
+    const endDrag = () => {
+      const d = this.drag;
+      this.drag = null;
+      // after the throttle's last call, so the box doesn't come back
+      if (d?.sent) setTimeout(() => this.client.setPresence({ marquee: null }), 60);
+    };
+    document.addEventListener("pointermove", (e) => quiet(onMove(e)), { passive: true });
+    document.addEventListener("wheel", (e) => quiet(onMove(e as unknown as PointerEvent)), { passive: true });
+    document.addEventListener("pointerdown", (e) => {
+      const t = e.target as Element;
+      const area = t.closest?.(SEL.layoutScroll) ?? t.closest?.(SEL.layoutCanvasWrap);
+      if (!area) return;
+      this.pointerDown = true;
+      // Only a plain left-button drag can be a box selection (middle/right/space-drag pan or menu).
+      if (!e.isTrusted || e.button !== 0 || !this.client.live) return;
+      const pane = area.closest(SEL.layoutPane);
+      const layout = pane?.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+      if (!pane || !layout) return;
+      const st = this.statusOf(pane);
+      if (!Number.isFinite(st.lx)) return;
+      const d = (this.drag = { layout, lx: st.lx, ly: st.ly, cx: e.clientX, cy: e.clientY, box: null as boolean | null, sent: false });
+      quiet(this.classifyDrag(d, st.zoom));
+    }, true);
+    for (const t of ["pointerup", "pointercancel"])
+      document.addEventListener(t, () => {
+        this.pointerDown = false;
+        endDrag();
+      }, true);
+    window.addEventListener("blur", endDrag);
+  }
+
+  /** Box selection or moving/resizing an object? Decided once per drag. */
+  private async classifyDrag(d: NonNullable<LayoutSync["drag"]>, zoom: number) {
+    const sdk = getSdk();
+    if (sdk && this.raw.size && getActiveDoc()?.name === d.layout) {
+      // Exact: is the press on an instance, or on the selected instance's resize handles?
+      const handle = 10 / (Number.isFinite(zoom) && zoom > 0 ? zoom : 1); // ~10 screen px
+      const sel = this.mySelUid;
+      let onObject = false;
+      for (const [uid, inst] of this.raw) {
+        const q = quadArr(inst);
+        if (q && pointInQuad(q, d.lx, d.ly, uid === sel ? handle : 0)) {
+          onObject = true;
+          break;
+        }
+      }
+      d.box = !onObject;
+      return;
+    }
+    // Without the addon: pressing on an object selects it (the properties bar shows its UID);
+    // pressing on empty space clears the selection. (Ctrl/Shift box-adding isn't detected here.)
+    await nextFrame();
+    await nextFrame();
+    if (this.drag === d) d.box = this.selectedUid() === null;
+  }
+
+  private addSample(layout: string, s: Sample, zoom: number) {
+    const list = this.samples.get(layout) ?? [];
+    list.push(s);
+    if (list.length > 6) list.shift();
+    this.samples.set(layout, list);
+    // find a sample far enough from the newest to solve the scale robustly
+    let scale = Number.isFinite(zoom) ? zoom : 1;
+    for (const o of list) {
+      const dlx = s.lx - o.lx;
+      if (Math.abs(dlx) > 8) {
+        const est = (s.cx - o.cx) / dlx;
+        if (est > 0 && (!Number.isFinite(zoom) || Math.abs(est - zoom) / zoom < 0.5)) scale = est;
+        break;
+      }
+    }
+    this.maps.set(layout, { s: scale, ox: s.cx - s.lx * scale, oy: s.cy - s.ly * scale, ts: performance.now() });
+  }
+
+  private toClient(layout: string, x: number, y: number) {
+    const m = this.maps.get(layout);
+    return m ? { x: m.ox + x * m.s, y: m.oy + y * m.s, s: m.s } : null;
+  }
+
+  // ------------------------------------------------------------------ overlay
+  private draw() {
+    this.overlay.replaceChildren();
+    if (!this.client.live || !health.enabled("layout")) return;
+    for (const pane of document.querySelectorAll(SEL.layoutPane)) {
+      const wrap = pane.querySelector(SEL.layoutScroll) ?? pane.querySelector(SEL.layoutCanvasWrap);
+      if (!wrap || !isVisible(wrap)) continue;
+      const layout = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+      if (!layout || !this.maps.has(layout)) continue;
+      const wr = wrap.getBoundingClientRect();
+      const layer = h("div", { className: "cc-layer" });
+      layer.style.cssText = `left:${wr.left}px;top:${wr.top}px;width:${wr.width}px;height:${wr.height}px`;
+      this.drawPendingDeletes(layout, layer, wr);
+      for (const m of this.client.members.values()) this.drawMember(m, layout, layer, wr);
+      if (layer.childElementCount) this.overlay.append(layer);
+    }
+  }
+
+  private drawMember(m: MemberState, layout: string, layer: HTMLElement, wr: DOMRect) {
+    const p = m.presence;
+    const color = m.user.color;
+    // box selection in progress (axis-aligned in layout coordinates, like Construct's own)
+    const mq = p.marquee;
+    if (mq?.layout === layout) {
+      const a = this.toClient(layout, mq.x1, mq.y1);
+      const b = this.toClient(layout, mq.x2, mq.y2);
+      if (a && b) {
+        const r = marqueeRect(a.x - wr.left, a.y - wr.top, b.x - wr.left, b.y - wr.top);
+        const box = h("div", { className: "cc-marquee" });
+        box.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+        box.style.setProperty("--c", color);
+        layer.append(box);
+      }
+    }
+    // selection boxes (quads sent by the selecting user, in layout coordinates)
+    if (p.selLayout?.layout === layout && p.selLayout.quads) {
+      p.selLayout.quads.forEach((q, i) => {
+        const pts = [0, 2, 4, 6].map((k) => this.toClient(layout, q[k], q[k + 1]));
+        if (pts.some((x) => !x)) return;
+        const [a, b, , d] = pts as { x: number; y: number }[];
+        const w = Math.hypot(b.x - a.x, b.y - a.y);
+        const hh = Math.hypot(d.x - a.x, d.y - a.y);
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        const box = h("div", { className: "cc-selbox" });
+        box.style.cssText = `left:${a.x - wr.left}px;top:${a.y - wr.top}px;width:${w}px;height:${hh}px;transform:rotate(${ang}rad)`;
+        box.style.setProperty("--c", color);
+        if (i === 0) {
+          const t = h("span", { className: "cc-seltag" }, m.user.name);
+          t.style.setProperty("--c", color);
+          t.style.setProperty("--tc", textOn(color));
+          box.append(t);
+        }
+        layer.append(box);
+      });
+    }
+    const c = p.cursor;
+    if (c && c.space === "layout" && c.layout === layout) {
+      const pt = this.toClient(layout, c.x, c.y);
+      if (pt) {
+        const s = this.smooth.step(`${m.sessionId}:${layout}`, pt.x - wr.left, pt.y - wr.top);
+        layer.append(cursorEl(m.user.name, color, s.x, s.y, !!p.idle));
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ instance sync (SDK bridge)
+  private selectedUid(): number | null {
+    const bar = document.querySelector(SEL.propertiesBar);
+    if (!bar) return null;
+    for (const row of bar.querySelectorAll(SEL.propRow)) {
+      if (row.querySelector(SEL.propName)?.textContent?.trim() !== "UID") continue;
+      const v = row.querySelector(SEL.propValue);
+      const n = parseInt((v?.querySelector("input") as HTMLInputElement | null)?.value ?? v?.textContent ?? "", 10);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  }
+
+  /** All world instances on `layout`, plus a cache of the ILayout objects we come across. */
+  private instancesOn(sdk: SdkBridge, layout: string): { list: TrackedInst[]; raw: Map<number, SdkWorldInstance> } {
+    const list: TrackedInst[] = [];
+    const raw = new Map<number, SdkWorldInstance>();
+    for (const name of getObjectTypeNames()) {
+      const ot = sdk.project.GetObjectTypeByName(name);
+      if (!ot?.GetAllInstances) continue;
+      for (const i of ot.GetAllInstances() as SdkWorldInstance[]) {
+        const lay = i.GetLayout?.();
+        if (!lay) continue;
+        this.layouts.set(lay.GetName(), lay);
+        if (lay.GetName() !== layout) continue;
+        const uid = i.GetUID();
+        raw.set(uid, i);
+        list.push({ uid, layout, layer: i.GetLayer?.()?.GetName() ?? "", objectType: name, t: readT(i) });
+      }
+    }
+    return { list, raw };
+  }
+
+  private lastSelKey = "";
+  private poll() {
+    const sdk = getSdk();
+    const doc = getActiveDoc();
+    if (!sdk || !this.client.live || !doc || doc.kind !== "layout" || !health.enabled("layout")) return;
+    const now = performance.now();
+    if (now - this.lastPoll < (this.pointerDown ? 60 : 250)) return;
+    this.lastPoll = now;
+
+    // selection presence: quad of the selected instance
+    const uid = this.selectedUid();
+    this.mySelUid = uid;
+    const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
+    const quad = inst?.GetQuad ? quadArr(inst) : null;
+    const selKey = JSON.stringify([doc.name, uid, quad]);
+    if (selKey !== this.lastSelKey) {
+      this.lastSelKey = selKey;
+      this.client.setPresence({ selLayout: inst && quad ? { layout: doc.name, uids: [uid!], quads: [quad] } : null });
+    }
+
+    // create / delete / transform diff for the active layout
+    if (!findLayoutPane(doc.name)) return;
+    const { list, raw } = this.instancesOn(sdk, doc.name);
+    this.raw = raw;
+    this.syncSelectedProps(doc.name, inst, uid);
+    const ops = this.tracker.scan(doc.name, list);
+    for (const op of ops) {
+      if (op.k === "inst.create") {
+        // carry the new instance's properties along (IDs known for its type so far)
+        const ids = this.propIds.get(op.objectType);
+        const ri = raw.get(this.tracker.uidOf(op.gid) ?? -1);
+        if (ids?.size && ri) op.props = readProps(ri, ids);
+      }
+      this.client.submit(op);
+    }
+    this.retryPendingCreates();
+    if (!ops.length && !this.pointerDown && !this.pendingCreates.length) this.checkLayoutDrift(doc.name, list);
+  }
+
+  private propertyLabels(): string[] {
+    const bar = document.querySelector(SEL.propertiesBar);
+    if (!bar) return [];
+    return [...bar.querySelectorAll(SEL.propName)].map((n) => (n.textContent ?? "").trim()).filter(Boolean);
+  }
+
+  /** Discover property IDs for the selected instance's type, and share its property edits. */
+  private syncSelectedProps(layout: string, inst: SdkWorldInstance | null, uid: number | null) {
+    if (!inst || uid === null || !inst.GetPropertyValue) {
+      this.selProps = null;
+      return;
+    }
+    const type = inst.GetObjectType?.()?.GetName?.();
+    if (!type) return;
+    const labels = this.propertyLabels();
+    const lkey = type + "|" + labels.join("|");
+    if (lkey !== this.propLabelsKey) {
+      this.propLabelsKey = lkey;
+      const ids = this.propIds.get(type) ?? new Set<string>();
+      for (const id of discoverIds(inst, labels)) ids.add(id);
+      this.propIds.set(type, ids);
+    }
+    const ids = this.propIds.get(type);
+    if (!ids?.size) return;
+    const values = readProps(inst, ids);
+    if (this.selProps?.uid === uid) {
+      const changed = diffProps(this.selProps.values, values);
+      if (changed) this.client.submit({ k: "inst.props", layout, gid: this.tracker.gidOf(uid), props: changed });
+    }
+    this.selProps = { uid, values };
+  }
+
+  /** Publish our layout digest; if the host sees a lasting mismatch with someone, it sends a snapshot. */
+  private checkLayoutDrift(layout: string, list: TrackedInst[]) {
+    const d = { layout, seq: this.client.head, ...this.tracker.digest(list) };
+    const key = JSON.stringify(d);
+    if (key !== this.publishedDigest) {
+      this.publishedDigest = key;
+      this.client.setPresence({ layoutDigest: d });
+    }
+    if (this.client.role !== "host") return;
+    const other = [...this.client.members.values()].find((m) => {
+      const o = m.presence.layoutDigest;
+      return o && o.layout === layout && o.seq === d.seq && o.hash !== d.hash;
+    });
+    if (!other) {
+      this.layoutDrift = null;
+      return;
+    }
+    const dkey = `${layout}|${d.seq}|${other.sessionId}`;
+    if (this.layoutDrift?.key !== dkey) this.layoutDrift = { key: dkey, since: Date.now() };
+    const now = Date.now();
+    if (now - this.layoutDrift.since < 4000 || now - (this.lastSnapshotSent.get(layout) ?? 0) < 20_000) return;
+    this.lastSnapshotSent.set(layout, now);
+    console.debug("[CC] layout drift with", other.user.name, "on", layout, "→ sending snapshot");
+    const sdk = getSdk();
+    const insts = list.map((i) => {
+      const snap = this.tracker.snapshotOf(i);
+      const ids = this.propIds.get(i.objectType);
+      const ri = sdk?.project.GetInstanceByUID(i.uid) as SdkWorldInstance | null;
+      if (ids?.size && ri) snap.props = readProps(ri, ids);
+      return snap;
+    });
+    this.client.submit({ k: "inst.snapshot", layout, insts });
+  }
+
+  /** Make our copy of a layout match the host's snapshot. */
+  private applySnapshot(sdk: SdkBridge, op: Extract<InstanceOp, { k: "inst.snapshot" }>, who: string) {
+    const { list, raw } = this.instancesOn(sdk, op.layout);
+    if (!this.tracker.isBaselined(op.layout)) this.tracker.scan(op.layout, list);
+    const plan = this.tracker.reconcile(list, op.insts);
+    for (const mv of plan.move) {
+      const inst = raw.get(mv.uid);
+      if (inst) this.setTransform(inst, mv.t);
+    }
+    for (const sn of op.insts) {
+      const uid = this.tracker.uidOf(sn.gid);
+      const inst = uid !== null ? raw.get(uid) : undefined;
+      if (inst && sn.props) writeProps(inst, sn.props, makeColor);
+    }
+    for (const c of plan.create)
+      this.applyCreate(sdk, { k: "inst.create", layout: op.layout, layer: c.layer, gid: c.gid, objectType: c.objectType, t: c.t, props: c.props }, who);
+    for (const uid of plan.remove) this.tracker.markRemoteDelete(uid, `${who} (resync)`, op.layout);
+    const n = plan.move.length + plan.create.length + plan.remove.length;
+    if (n)
+      this.ui.toast(
+        `"${op.layout}" was brought in line with ${who}'s copy: ${plan.move.length} moved, ${plan.create.length} added${plan.remove.length ? `, ${plan.remove.length} marked ✕ to delete` : ""}.`,
+        "#FFC53D",
+        7000,
+      );
+  }
+
+  private setTransform(inst: SdkWorldInstance, t: Partial<Transform>) {
+    if (t.x !== undefined || t.y !== undefined) inst.SetXY(t.x ?? inst.GetX(), t.y ?? inst.GetY());
+    if (t.w !== undefined || t.h !== undefined) inst.SetSize(t.w ?? inst.GetWidth(), t.h ?? inst.GetHeight());
+    if (t.angle !== undefined) inst.SetAngle(t.angle);
+    if (t.opacity !== undefined) inst.SetOpacity?.(t.opacity);
+    this.tracker.noteApplied(inst.GetUID(), readT(inst)); // echo suppression
+  }
+
+  private applyRemote(op: InstanceOp, sid: string) {
+    const sdk = getSdk();
+    if (!sdk) return;
+    const who = this.client.members.get(sid)?.user.name ?? "A collaborator";
+    if (op.k === "inst.create") return this.applyCreate(sdk, op, who);
+    if (op.k === "inst.snapshot") return this.applySnapshot(sdk, op, who);
+    const uid = this.tracker.uidOf(op.gid);
+    if (op.k === "inst.props") {
+      const target = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
+      if (!target || uid === null) return;
+      writeProps(target, op.props, makeColor);
+      if (this.selProps?.uid === uid) this.selProps.values = { ...this.selProps.values, ...op.props }; // no echo
+      return;
+    }
+    const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
+    if (op.k === "inst.delete") {
+      if (!inst || uid === null) return;
+      // The SDK has no instance delete and synthetic input on the layout view crashes Construct,
+      // so mark it and let the user press Delete (HANDOFF D13).
+      this.tracker.markRemoteDelete(uid, who, op.layout);
+      this.ui.toast(`${who} deleted ${inst.GetObjectType?.()?.GetName?.() ?? "an object"} in "${op.layout}". It's marked with ✕: select it and press Delete.`, "#FFC53D", 7000);
+      return;
+    }
+    if (!inst?.SetXY || uid === null) return;
+    if (this.pointerDown && uid === this.mySelUid && Date.now() - this.lastConflictToast > 4000) {
+      // both of us are dragging the same object: last change wins, so say so
+      this.lastConflictToast = Date.now();
+      const color = this.client.members.get(sid)?.user.color;
+      this.ui.toast(`${who} is moving this object too. The last change wins.`, color, 3500);
+    }
+    this.setTransform(inst, op.t);
+  }
+
+  private pendingCreates: { op: Extract<InstanceOp, { k: "inst.create" }>; who: string }[] = [];
+
+  /** Send local layout changes now instead of at the next poll (sync-before-preview). */
+  flushLocal() {
+    this.lastPoll = 0;
+    this.poll();
+  }
+
+  /** Layouts with collaborators' new objects waiting to be created here (need the layout open). */
+  pendingLayouts(): string[] {
+    return [...new Set(this.pendingCreates.map((p) => p.op.layout))];
+  }
+
+  private applyCreate(sdk: SdkBridge, op: Extract<InstanceOp, { k: "inst.create" }>, who: string) {
+    const existing = this.tracker.uidOf(op.gid);
+    if (existing !== null && sdk.project.GetInstanceByUID(existing)) return;
+    const ot = sdk.project.GetObjectTypeByName(op.objectType);
+    if (!ot?.CreateWorldInstance) {
+      this.ui.toast(`${who} added a "${op.objectType}", which this project doesn't have yet. Reload once they've saved and shared it.`, "#FFC53D", 7000);
+      return;
+    }
+    const layout = this.layouts.get(op.layout);
+    const layer = layout?.GetAllLayers().find((l) => l.GetName() === op.layer) ?? layout?.GetAllLayers()[0];
+    if (!layer) {
+      // We only learn ILayout objects from instances on them; wait until we've seen this layout.
+      this.pendingCreates.push({ op, who });
+      this.ui.banner("inst-pending", `${this.pendingCreates.length} object(s) from collaborators will appear once you open their layout.`);
+      return;
+    }
+    const inst = ot.CreateWorldInstance(layer) as SdkWorldInstance | null;
+    if (!inst) return;
+    inst.SetXY(op.t.x, op.t.y);
+    inst.SetSize(op.t.w, op.t.h);
+    inst.SetAngle(op.t.angle);
+    if (op.t.opacity !== undefined) inst.SetOpacity?.(op.t.opacity);
+    if (op.props) writeProps(inst, op.props, makeColor);
+    this.tracker.adopt(op.gid, { uid: inst.GetUID(), layout: op.layout, layer: layer.GetName(), objectType: op.objectType, t: readT(inst) });
+  }
+
+  private retryPendingCreates() {
+    if (!this.pendingCreates.length) return;
+    const sdk = getSdk();
+    if (!sdk) return;
+    const ready = this.pendingCreates.filter((p) => this.layouts.has(p.op.layout));
+    if (!ready.length) return;
+    this.pendingCreates = this.pendingCreates.filter((p) => !ready.includes(p));
+    for (const p of ready) this.applyCreate(sdk, p.op, p.who);
+    this.ui.banner("inst-pending", this.pendingCreates.length ? `${this.pendingCreates.length} object(s) from collaborators will appear once you open their layout.` : null);
+  }
+
+  /** ✕ markers on instances a collaborator deleted (see applyRemote). */
+  private drawPendingDeletes(layout: string, layer: HTMLElement, wr: DOMRect) {
+    for (const [uid, d] of this.tracker.pendingDeletes) {
+      if (d.layout !== layout) continue;
+      const inst = this.raw.get(uid) ?? (getSdk()?.project.GetInstanceByUID(uid) as SdkWorldInstance | null);
+      const q = inst ? quadArr(inst) : null;
+      if (!q) continue;
+      const xs = [0, 2, 4, 6].map((k) => this.toClient(layout, q[k], q[k + 1]));
+      if (xs.some((p) => !p)) continue;
+      const pts = xs as { x: number; y: number }[];
+      const l = Math.min(...pts.map((p) => p.x)), t = Math.min(...pts.map((p) => p.y));
+      const r = Math.max(...pts.map((p) => p.x)), b = Math.max(...pts.map((p) => p.y));
+      const box = h("div", { className: "cc-delmark" }, h("span", { className: "cc-seltag" }, `✕ Deleted by ${d.by}`));
+      box.style.cssText = `left:${l - wr.left}px;top:${t - wr.top}px;width:${r - l}px;height:${b - t}px`;
+      layer.append(box);
+    }
+  }
+}
+
+function readT(i: SdkWorldInstance): Transform {
+  return { x: i.GetX(), y: i.GetY(), w: i.GetWidth(), h: i.GetHeight(), angle: i.GetAngle(), opacity: i.GetOpacity?.() };
+}
+
+function quadArr(i: SdkWorldInstance): number[] | null {
+  try {
+    const q = i.GetQuad();
+    return [q.getTlx(), q.getTly(), q.getTrx(), q.getTry(), q.getBrx(), q.getBry(), q.getBlx(), q.getBly()];
+  } catch {
+    return null;
+  }
+}

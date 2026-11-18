@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "home",
+  "description": "The app's own home window (local page): profile, hosting, joining.",
+  "windows": ["home"],
+  "permissions": [
+    "core:default",
+    "allow-get-config", "allow-set-config", "allow-app-state", "allow-set-room", "allow-leave-room",
+    "allow-get-room", "allow-get-editor-status", "allow-show-home", "allow-open-editor",
+    "allow-host-start", "allow-host-send", "allow-host-drop", "allow-host-stop", "allow-host-port",
+    "allow-room-load", "allow-room-save", "allow-room-forget", "allow-local-addresses"
+  ]
+}

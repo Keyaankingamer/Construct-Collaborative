@@ -1,0 +1,74 @@
+// DEV: drive the running desktop app's webviews over the Chrome DevTools Protocol (Windows/WebView2).
+// Start the app with remote debugging, e.g. in Git Bash:
+//   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223 app/src-tauri/target/debug/construct-collab.exe
+// Then:
+//   node tools/cdp.mjs 9223 list
+//   node tools/cdp.mjs 9223 eval <urlSubstring> "<js expression>"     (awaits promises, prints JSON)
+//   node tools/cdp.mjs 9223 shot <urlSubstring> <out.png>
+//   node tools/cdp.mjs 9223 key <urlSubstring> F5                     (trusted key press)
+//   node tools/cdp.mjs 9223 console <urlSubstring> [seconds]          (reload + print console)
+import { WebSocket } from "ws";
+import fs from "node:fs";
+
+const [port, cmd, match, arg] = process.argv.slice(2);
+const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+if (cmd === "list") {
+  for (const t of targets) console.log(t.type.padEnd(8), t.url);
+  process.exit(0);
+}
+const t = targets.find((x) => x.type === "page" && x.url.includes(match));
+if (!t) {
+  console.error(`no page matching "${match}". Pages:`, targets.map((x) => x.url));
+  process.exit(1);
+}
+const ws = new WebSocket(t.webSocketDebuggerUrl, { perMessageDeflate: false });
+await new Promise((r, j) => (ws.once("open", r), ws.once("error", j)));
+let id = 0;
+const call = (method, params = {}) =>
+  new Promise((resolve, reject) => {
+    const my = ++id;
+    const on = (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.id !== my) return;
+      ws.off("message", on);
+      m.error ? reject(new Error(m.error.message)) : resolve(m.result);
+    };
+    ws.on("message", on);
+    ws.send(JSON.stringify({ id: my, method, params }));
+  });
+
+if (cmd === "eval") {
+  const r = await call("Runtime.evaluate", { expression: arg, awaitPromise: true, returnByValue: true, userGesture: true });
+  if (r.exceptionDetails) console.error("EXCEPTION:", r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  else console.log(JSON.stringify(r.result.value, null, 2));
+} else if (cmd === "key") {
+  // A real (trusted) key press, e.g.: node tools/cdp.mjs 9223 key editor.construct F5
+  const vk = { F5: 116, F6: 117, Escape: 27, Enter: 13 }[arg] ?? 0;
+  for (const type of ["rawKeyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key: arg, code: arg, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+  console.log("pressed", arg);
+} else if (cmd === "click") {
+  // A real (trusted) mouse click in the middle of the first element matching a CSS selector.
+  // NEVER use this on Construct's layout view canvas (synthetic input there crashes the editor).
+  const r = await call("Runtime.evaluate", { expression: `(()=>{const e=document.querySelector(${JSON.stringify(arg)}); if(!e) return null; const b=e.getBoundingClientRect(); return [b.x+b.width/2, b.y+b.height/2]})()`, returnByValue: true });
+  const p = r.result.value;
+  if (!p) throw new Error(`no element for ${arg}`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, x: p[0], y: p[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+  console.log("clicked", arg, p);
+} else if (cmd === "console") {
+  // Reload the page and print console output / exceptions for `arg` seconds (default 10).
+  ws.on("message", (raw) => {
+    const m = JSON.parse(raw.toString());
+    if (m.method === "Runtime.consoleAPICalled") console.log(`[${m.params.type}]`, m.params.args.map((a) => a.value ?? a.description).join(" ").slice(0, 400));
+    if (m.method === "Runtime.exceptionThrown") console.log("[exception]", m.params.exceptionDetails.exception?.description?.slice(0, 400) ?? m.params.exceptionDetails.text);
+    if (m.method === "Log.entryAdded") console.log(`[log:${m.params.entry.level}]`, m.params.entry.text.slice(0, 400), m.params.entry.url ?? "");
+  });
+  await call("Runtime.enable");
+  await call("Log.enable");
+  await call("Page.reload");
+  await new Promise((r) => setTimeout(r, Number(arg || 10) * 1000));
+} else if (cmd === "shot") {
+  const r = await call("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync(arg, Buffer.from(r.data, "base64"));
+  console.log("saved", arg);
+}
+ws.close();

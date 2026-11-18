@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-room-forget"
+description = "Enables the room_forget command without any pre-configured scope."
+commands.allow = ["room_forget"]
+
+[[permission]]
+identifier = "deny-room-forget"
+description = "Denies the room_forget command without any pre-configured scope."
+commands.deny = ["room_forget"]

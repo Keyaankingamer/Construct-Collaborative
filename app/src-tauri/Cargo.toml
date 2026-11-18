@@ -1,0 +1,30 @@
+[package]
+name = "construct-collab"
+version = "0.2.0"
+description = "Construct Collab: live collaboration for the Construct 3 editor"
+authors = ["Construct Collab contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "construct_collab_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+futures-util = "0.3.34"
+if-addrs = "0.15.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tauri = { version = "2", features = [] }
+tokio = { version = "1.54.1", features = ["net", "sync", "macros", "time", "rt"] }
+tokio-tungstenite = "0.30.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

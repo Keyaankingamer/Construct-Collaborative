@@ -1,0 +1,18 @@
+{
+	"languageTag": "en-US",
+	"fileDescription": "Strings for Construct Collab bridge.",
+	"text": {
+		"plugins": {
+			"constructcollab_bridge": {
+				"name": "Construct Collab",
+				"description": "Enables live layout and image sync for the Construct Collab app. Does nothing in your exported game.",
+				"help-url": "https://github.com/",
+				"properties": {},
+				"aceCategories": {},
+				"conditions": {},
+				"actions": {},
+				"expressions": {}
+			}
+		}
+	}
+}

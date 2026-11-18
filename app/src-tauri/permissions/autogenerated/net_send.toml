@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-net-send"
+description = "Enables the net_send command without any pre-configured scope."
+commands.allow = ["net_send"]
+
+[[permission]]
+identifier = "deny-net-send"
+description = "Denies the net_send command without any pre-configured scope."
+commands.deny = ["net_send"]

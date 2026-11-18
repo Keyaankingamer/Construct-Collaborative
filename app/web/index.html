@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Construct Collab</title>
+<style>
+:root {
+  --bg: #1f1f1f; --panel: #2a2a2a; --panel-2: #323232; --line: #3d3d3d; --fg: #ececec; --muted: #a3a3a3;
+  --accent: #0090ff; --accent-fg: #fff; --ok: #46a758; --warn: #ffc53d; --err: #e5484d; --input: #1a1a1a;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg: #f3f3f3; --panel: #fff; --panel-2: #f7f7f7; --line: #dedede; --fg: #1d1d1d; --muted: #646464; --input: #fff; color-scheme: light; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--fg); font: 13px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; -webkit-user-select: none; user-select: none; }
+main { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 100%; }
+header { display: flex; align-items: center; gap: 10px; }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; flex: 1; }
+header .ver { color: var(--muted); font-size: 11px; }
+.logo { width: 28px; height: 28px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.card h2 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+input { width: 100%; -webkit-user-select: text; user-select: text; font: inherit; color: var(--fg); background: var(--input); border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; outline: none; }
+input:focus { border-color: var(--accent); }
+input.bad { border-color: var(--err); }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > label { flex: 1; }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel-2); color: var(--fg); border-radius: 5px; padding: 7px 12px; cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+button.primary:hover { filter: brightness(1.1); }
+button.small { padding: 3px 8px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: default; }
+.me { display: flex; gap: 10px; align-items: center; }
+.avatar { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
+.swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.swatch { width: 20px; height: 20px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
+.swatch[aria-checked="true"] { border-color: var(--fg); }
+.tabs { display: flex; background: var(--input); border: 1px solid var(--line); border-radius: 6px; padding: 2px; }
+.tabs button { flex: 1; border: 0; background: transparent; color: var(--muted); }
+.tabs button[aria-selected="true"] { background: var(--panel-2); color: var(--fg); font-weight: 600; }
+.hint { color: var(--muted); font-size: 12px; }
+.err { color: var(--err); font-size: 12px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; }
+.addr { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; }
+.addr code { font: 600 13px ui-monospace, Consolas, monospace; -webkit-user-select: text; user-select: text; }
+.addr .kind { color: var(--muted); font-size: 12px; flex: 1; }
+.live { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+.dot.warn { background: var(--warn); }
+.dot.err { background: var(--err); }
+.status { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 10px; align-items: center; }
+.status .k { color: var(--muted); }
+.status .v { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.status .v span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+footer { margin-top: auto; color: var(--muted); font-size: 11px; text-align: center; }
+.grow { flex: 1; min-width: 0; }
+.port { flex: 0 0 90px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.stack.tight { gap: 6px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2b2b2b"/><circle cx="12" cy="13" r="6" fill="#0090FF"/><circle cx="21" cy="19" r="6" fill="#E5484D" fill-opacity=".9"/><path d="M5 27l4-4 2 4z" fill="#FFC53D"/></svg>
+    <h1>Construct Collab</h1>
+    <span class="ver" id="ver"></span>
+  </header>
+
+  <section class="card" aria-labelledby="you-h">
+    <h2 id="you-h">You</h2>
+    <div class="me">
+      <div class="avatar" id="avatar">?</div>
+      <label class="grow">Your name (what teammates see)
+        <input id="name" maxlength="40" placeholder="e.g. Sam" autocomplete="off">
+      </label>
+    </div>
+    <div class="swatches" id="swatches" role="radiogroup" aria-label="Your colour"></div>
+  </section>
+
+  <section class="card">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-join" aria-selected="true">Join a room</button>
+      <button role="tab" id="tab-host" aria-selected="false">Host a room</button>
+    </div>
+
+    <div id="pane-join">
+      <div class="stack">
+        <label>Host's address
+          <input id="j-addr" placeholder="100.101.102.103 or 192.168.1.20" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Room password
+          <input id="j-pw" type="password" placeholder="If the host set one" autocomplete="off">
+        </label>
+        <div class="chips" id="recent"></div>
+        <div class="err" id="j-err" hidden></div>
+        <button class="primary" id="j-go">Join room</button>
+        <div class="hint">Ask the host for their address. You need to be on the same network, or both on Tailscale / Radmin VPN.</div>
+      </div>
+    </div>
+
+    <div id="pane-host" hidden>
+      <div id="host-form" class="stack">
+        <label>Room name
+          <input id="h-name" maxlength="60" placeholder="My game" autocomplete="off">
+        </label>
+        <div class="row">
+          <label>Password (recommended)
+            <input id="h-pw" type="password" autocomplete="off">
+          </label>
+          <label class="port">Port
+            <input id="h-port" inputmode="numeric" placeholder="47800" autocomplete="off">
+          </label>
+        </div>
+        <div class="err" id="h-err" hidden></div>
+        <button class="primary" id="h-go">Start hosting</button>
+        <div class="hint">Your computer runs the room while you work. Teammates join with your address. The room is saved, so you can stop and carry on later.</div>
+      </div>
+      <div id="host-live" class="stack" hidden>
+        <div class="live"><span class="dot ok"></span><span id="hl-title"></span></div>
+        <div class="hint">Send teammates one of these addresses<span id="hl-pw-hint"></span>:</div>
+        <div id="hl-addrs" class="stack tight"></div>
+        <div class="row">
+          <button id="hl-open">Open Construct</button>
+          <button id="hl-stop">Stop hosting</button>
+        </div>
+        <div class="hint">When Windows asks, allow Construct Collab on private networks so teammates can reach you.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="st-h">
+    <h2 id="st-h">Status</h2>
+    <div class="status">
+      <span class="k">Construct</span><span class="v"><span class="dot" id="st-c-dot"></span><span id="st-c"></span></span><button class="small" id="st-open">Open</button>
+      <span class="k">Addon</span><span class="v"><span class="dot" id="st-a-dot"></span><span id="st-a"></span></span><span></span>
+      <span class="k">Room</span><span class="v"><span class="dot" id="st-r-dot"></span><span id="st-r"></span></span><button class="small" id="st-leave" hidden>Leave</button>
+    </div>
+  </section>
+
+  <footer>Unofficial tool, not affiliated with Scirra. Keep backups of your project.</footer>
+</main>
+<script src="home.js"></script>
+</body>
+</html>

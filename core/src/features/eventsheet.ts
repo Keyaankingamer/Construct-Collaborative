@@ -1,0 +1,793 @@
+// Event sheet collaboration: change capture → ops, remote op apply, selection/cursor/typing presence
+// and overlays. Mechanism: Construct's own clipboard pipeline (RESEARCH §5, verified r506.4).
+import { digestsMatch, textOn, type EventItems, type EventOp, type MemberState, type Path, type SheetDigest, type TypingState } from "@cc/shared";
+import type { CollabClient } from "../client.js";
+import { SEL } from "../selectors.js";
+import { debounce, every, h, isShown, isVisible, log, quiet, sleep, Smoother, synthClick, synthCopy, synthKey, synthPaste, throttle } from "../dom.js";
+import { findSheetPane, getActiveDoc } from "../editor.js";
+import { health } from "../health.js";
+import { avatar } from "../ui/ui.js";
+import type { UI } from "../ui/ui.js";
+import { childrenAt, diffTrees, nodeAt, parseContainer, pathOfElement, rowRect, selectedPaths, sheetDigestRows, type Edit, type RowNode } from "./eventTree.js";
+
+const CLIP_HEADER = { "is-c3-clipboard-data": true, type: "events" } as const;
+
+interface SheetState {
+  tree: RowNode[];
+  observer: MutationObserver;
+  root: Element;
+}
+
+export class EventSheetSync {
+  private sheets = new Map<string, SheetState>();
+  private applying = false;
+  private capturing = false;
+  private quietUntil = 0;
+  private queue = new Map<string, EventOp[]>(); // remote ops waiting for the sheet to be visible
+  private overlay: HTMLElement;
+  private typing: TypingState | null = null;
+  private dialogSession: { mode: TypingState["mode"]; anchor: Path | null; sheet: string } | null = null;
+  // drift detection
+  private published: SheetDigest | null = null;
+  private drift: { sheet: string; seq: number; with: string; since: number } | null = null;
+  private lastAutoRepair = new Map<string, number>();
+  private smooth = new Smoother();
+  // row locks (D14): the server lock key we hold while our dialog edits a row
+  private myRowLock: string | null = null;
+  private lastBlockToast = 0;
+  /** Row the user last pressed on: "Add action" / double-click open dialogs without selecting it. */
+  private lastPress: { sheet: string; path: Path; t: number } | null = null;
+
+  constructor(
+    private client: CollabClient,
+    private ui: UI,
+  ) {
+    this.overlay = h("div", { className: "cc-layer" });
+    ui.root.append(this.overlay);
+
+    client.on("op", (op, sid) => {
+      if (op.k.startsWith("ev.")) this.onRemote(op as EventOp, sid);
+    });
+    client.on("reject", (op, reason) => {
+      if (op.k.startsWith("ev.")) ui.toast(`Your event change was not shared: ${reason}. If sheets look different, open it and use "Resync this sheet" in the Collab panel.`, "#FFC53D", 8000);
+    });
+
+    // Watch for sheet views appearing/disappearing.
+    every(700, () => this.scanSheets());
+    every(1000, () => this.driftCheck());
+    this.installDialogWatch();
+    this.installRowLockGuard();
+    client.on("lock", (key, holder) => {
+      if (key === this.myRowLock && holder && holder !== client.sessionId) this.kickOutOfRow(holder);
+    });
+    this.installCursor();
+    this.renderLoop();
+  }
+
+  // ------------------------------------------------------------------ sheet tracking
+  private sheetRoot(name: string): { pane: Element; root: Element; body: Element } | null {
+    const pane = findSheetPane(name);
+    const root = pane?.querySelector(SEL.eventSheetRoot);
+    const body = pane?.querySelector(SEL.eventSheetBody);
+    return pane && root && body ? { pane, root, body } : null;
+  }
+
+  private scanSheets() {
+    if (!health.enabled("events")) return;
+    const visibleNames = new Set<string>();
+    for (const pane of document.querySelectorAll(SEL.eventSheetPane)) {
+      const name = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+      const root = pane.querySelector(SEL.eventSheetRoot);
+      if (!name || !root || !pane.querySelector(SEL.eventSheetBody)) {
+        // ~10 s of a shown sheet pane without the expected structure = the editor changed
+        if (isShown(pane)) health.fail("events", "event sheet view structure not found", 15);
+        continue;
+      }
+      visibleNames.add(name);
+      const st = this.sheets.get(name);
+      if (!st || st.root !== root) {
+        st?.observer.disconnect();
+        const obs = new MutationObserver(debounce(() => this.onMutation(name), 180));
+        obs.observe(root, { childList: true, subtree: true, characterData: true });
+        this.sheets.set(name, { tree: parseContainer(root), observer: obs, root });
+        log("tracking sheet", name);
+      }
+      if (isVisible(root) && this.queue.get(name)?.length && !this.anyDialogOpen()) quiet(this.flushQueue(name));
+    }
+    for (const [name, st] of this.sheets)
+      if (!visibleNames.has(name)) {
+        st.observer.disconnect();
+        this.sheets.delete(name);
+      }
+    // keep selection presence fresh
+    this.updateSelectionPresence();
+  }
+
+  /** A *visible* modal dialog is open. Construct keeps hidden dialogs with [open] around (verified r506.4). */
+  private anyDialogOpen() {
+    for (const d of document.querySelectorAll("dialog[open]")) if (isShown(d)) return true;
+    return false;
+  }
+
+  // ------------------------------------------------------------------ capture
+  private onMutation(name: string) {
+    if (this.applying || this.capturing || !health.enabled("events")) return;
+    const st = this.sheets.get(name);
+    if (!st) return;
+    if (performance.now() < this.quietUntil) {
+      // Construct finishes rendering pasted rows a moment later; adopt that as the baseline.
+      // (Known risk: a genuine local edit inside this ~600 ms window is not shared. Drift check TODO.)
+      st.tree = parseContainer(st.root);
+      return;
+    }
+    if (this.anyDialogOpen()) {
+      // wait until the user finishes the dialog
+      setTimeout(() => this.onMutation(name), 300);
+      return;
+    }
+    const neu = parseContainer(st.root);
+    const edits = diffTrees(st.tree, neu);
+    st.tree = neu;
+    if (!edits.length || !this.client.live) return;
+    quiet(this.capture(name, edits));
+  }
+
+  private async capture(sheet: string, edits: Edit[]) {
+    const r = this.sheetRoot(sheet);
+    if (!r) return;
+    this.capturing = true;
+    const saved = this.saveSelection(sheet);
+    try {
+      for (const e of edits) {
+        if (e.k === "delete") this.client.submit({ k: "ev.delete", sheet, path: e.path, count: e.count });
+        else if (e.k === "replace") {
+          const items = this.copyNodes(r.body, [e.node]);
+          if (items) this.client.submit({ k: "ev.replace", sheet, path: e.path, items });
+        } else {
+          const items = this.copyNodes(r.body, e.nodes);
+          if (items) this.client.submit({ k: "ev.insert", sheet, path: e.path, items });
+        }
+      }
+    } finally {
+      this.restoreSelection(sheet, saved);
+      // copying may have changed nothing structurally, but re-snapshot to be safe
+      const st = this.sheets.get(sheet);
+      if (st) st.tree = parseContainer(st.root);
+      this.capturing = false;
+    }
+  }
+
+  /** Copy rows through Construct's clipboard (select each row → synthetic copy). */
+  private copyNodes(body: Element, nodes: RowNode[]): EventItems | null {
+    const items: unknown[] = [];
+    for (const n of nodes) {
+      synthClick(n.target);
+      const txt = synthCopy(body);
+      try {
+        const j = JSON.parse(txt);
+        if (j?.["is-c3-clipboard-data"] && j.type === "events") items.push(...j.items);
+        else throw new Error("not event clipboard data");
+        health.ok("events");
+      } catch {
+        log("copy failed for", n);
+        health.fail("events", "copying events returned unexpected data", 3);
+        return null;
+      }
+    }
+    return items;
+  }
+
+  private saveSelection(sheet: string): Path[] {
+    const st = this.sheets.get(sheet);
+    return st ? selectedPaths(parseContainer(st.root)) : [];
+  }
+  private restoreSelection(sheet: string, paths: Path[]) {
+    const r = this.sheetRoot(sheet);
+    if (!r) return;
+    synthKey(r.body, "Escape", "Escape", 27);
+    const tree = parseContainer(r.root);
+    paths.forEach((p, i) => {
+      const n = nodeAt(tree, p);
+      if (n) synthClick(n.target, i ? { ctrlKey: true } : {});
+    });
+  }
+
+  // ------------------------------------------------------------------ apply
+  private onRemote(op: EventOp, sid: string) {
+    if (!health.enabled("events")) return;
+    const q = this.queue.get(op.sheet) ?? [];
+    q.push(op);
+    this.queue.set(op.sheet, q);
+    const r = this.sheetRoot(op.sheet);
+    if (r && isVisible(r.root) && !this.anyDialogOpen()) quiet(this.flushQueue(op.sheet, sid));
+    else this.ui.banner(`q:${op.sheet}`, `${q.length} change(s) from collaborators waiting for "${op.sheet}". They apply when you open it.`);
+  }
+
+  private flushing = false;
+  private async flushQueue(sheet: string, sid?: string) {
+    if (this.flushing) return;
+    const q = this.queue.get(sheet);
+    const r = this.sheetRoot(sheet);
+    if (!q?.length || !r) return;
+    this.flushing = true;
+    this.applying = true;
+    const saved = this.saveSelection(sheet);
+    const color = sid ? this.client.members.get(sid)?.user.color : undefined;
+    const flashed: Path[] = [];
+    try {
+      while (q.length) {
+        const op = q.shift()!;
+        const ok = await this.applyOp(r.body, r.root, op);
+        if (!ok) {
+          this.ui.toast(`Couldn't apply a change to "${sheet}"; sheets may differ. Ask the host to resync.`, "#E5484D", 8000);
+          log("apply failed", op);
+        } else if (op.k !== "ev.delete" && op.k !== "ev.sheetReplace") flashed.push(op.path);
+      }
+    } finally {
+      this.restoreSelection(sheet, saved);
+      const st = this.sheets.get(sheet);
+      if (st) st.tree = parseContainer(st.root);
+      // let the debounced observer fire and be ignored
+      await sleep(250);
+      this.quietUntil = performance.now() + 600;
+      this.applying = false;
+      this.flushing = false;
+      this.ui.banner(`q:${sheet}`, null);
+    }
+    if (color) for (const p of flashed) this.flash(sheet, p, color);
+  }
+
+  private async applyOp(body: Element, root: Element, op: EventOp): Promise<boolean> {
+    const tree = () => parseContainer(root);
+    const clip = (items: EventItems) => JSON.stringify({ ...CLIP_HEADER, items });
+    const select = (n: RowNode | null) => {
+      if (!n) return false;
+      synthKey(body, "Escape", "Escape", 27);
+      synthClick(n.target);
+      return true;
+    };
+
+    if (op.k === "ev.sheetReplace") {
+      // delete every root row, then paste
+      for (let guard = 0; guard < 10000; guard++) {
+        const t = tree();
+        if (!t.length) break;
+        select(t[t.length - 1]);
+        synthKey(body, "Delete", "Delete", 46);
+        await sleep(0);
+      }
+      synthKey(body, "Escape", "Escape", 27);
+      // Pasting an empty item list throws inside Construct ("array is empty", verified r506.4).
+      return op.items.length ? synthPaste(body, clip(op.items)) : true;
+    }
+    if ((op.k === "ev.insert" || op.k === "ev.replace") && !op.items.length) return false;
+
+    const parentPath = op.path.slice(0, -1);
+    const idx = op.path[op.path.length - 1];
+
+    if (op.k === "ev.delete") {
+      for (let i = 0; i < op.count; i++) {
+        const sib = childrenAt(tree(), parentPath);
+        if (!sib || !select(sib[idx] ?? null)) return false;
+        synthKey(body, "Delete", "Delete", 46);
+        await sleep(0);
+      }
+      return true;
+    }
+
+    if (op.k === "ev.replace") {
+      // paste new version after the old one, then delete the old one
+      const sib = childrenAt(tree(), parentPath);
+      if (!sib || !select(sib[idx] ?? null)) return false;
+      if (!synthPaste(body, clip(op.items))) return false;
+      await sleep(0);
+      const sib2 = childrenAt(tree(), parentPath);
+      if (!sib2 || !select(sib2[idx] ?? null)) return false;
+      synthKey(body, "Delete", "Delete", 46);
+      return true;
+    }
+
+    // ev.insert
+    const sib = childrenAt(tree(), parentPath);
+    if (!sib) return false;
+    if (idx > 0) {
+      if (!select(sib[Math.min(idx, sib.length) - 1] ?? null)) return false;
+      return synthPaste(body, clip(op.items));
+    }
+    if (sib.length > 0) {
+      // index 0: paste after the first row, then move the original first row after the new rows
+      if (!select(sib[0]) || !synthPaste(body, clip(op.items))) return false;
+      await sleep(0);
+      const s2 = childrenAt(tree(), parentPath)!;
+      select(s2[0]);
+      const cut = synthCopy(body, "cut");
+      if (!cut) return false;
+      await sleep(0);
+      const s3 = childrenAt(tree(), parentPath)!;
+      select(s3[op.items.length - 1]);
+      return synthPaste(body, cut);
+    }
+    if (!parentPath.length) {
+      // empty sheet: paste with nothing selected appends at the end
+      synthKey(body, "Escape", "Escape", 27);
+      return synthPaste(body, clip(op.items));
+    }
+    // empty child container: rewrite the parent with the new children
+    const parent = nodeAt(tree(), parentPath);
+    if (!select(parent)) return false;
+    const j = JSON.parse(synthCopy(body) || "null");
+    if (!j?.items?.[0]) return false;
+    j.items[0].children = [...(j.items[0].children ?? []), ...op.items];
+    if (!synthPaste(body, JSON.stringify(j))) return false;
+    await sleep(0);
+    if (!select(nodeAt(tree(), parentPath))) return false;
+    synthKey(body, "Delete", "Delete", 46);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ presence: selection
+  private lastSel = "";
+  private updateSelectionPresence() {
+    const doc = getActiveDoc();
+    if (!doc || doc.kind !== "eventsheet") {
+      if (this.lastSel) {
+        this.lastSel = "";
+        this.client.setPresence({ selEvents: null });
+      }
+      return;
+    }
+    const st = this.sheets.get(doc.name);
+    if (!st) return;
+    const paths = selectedPaths(parseContainer(st.root));
+    const key = doc.name + JSON.stringify(paths);
+    if (key === this.lastSel) return;
+    this.lastSel = key;
+    this.client.setPresence({ selEvents: paths.length ? { sheet: doc.name, paths } : null });
+  }
+
+  // ------------------------------------------------------------------ presence: cursor
+  private installCursor() {
+    const send = throttle((sheet: string, path: Path | null, fx: number, fy: number) => {
+      this.client.setPresence({ cursor: { space: "eventsheet", sheet, path, fx, fy } });
+    }, 50);
+    document.addEventListener(
+      "pointermove",
+      (e) => {
+        if (!this.client.live) return;
+        const pane = (e.target as Element).closest?.(SEL.eventSheetPane);
+        if (!pane) return;
+        const sheet = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+        const st = sheet && this.sheets.get(sheet);
+        if (!st || !sheet) return;
+        const path = pathOfElement(st.tree, e.target as Element);
+        const n = path && nodeAt(st.tree, path);
+        const rc = n ? rowRect(n) : st.root.getBoundingClientRect();
+        if (!rc) return;
+        send(sheet, path, (e.clientX - rc.left) / Math.max(1, rc.width), (e.clientY - rc.top) / Math.max(1, rc.height));
+        this.selectionDirty();
+      },
+      { passive: true },
+    );
+    document.addEventListener("pointerup", () => setTimeout(() => this.updateSelectionPresence(), 60), true);
+    document.addEventListener("keyup", () => setTimeout(() => this.updateSelectionPresence(), 60), true);
+  }
+  private selectionDirty = debounce(() => this.updateSelectionPresence(), 200);
+
+  // ------------------------------------------------------------------ presence: typing
+  private installDialogWatch() {
+    const update = throttle(() => this.readDialogs(), 150);
+    new MutationObserver(update).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+    document.addEventListener("input", (e) => {
+      if ((e.target as Element).closest?.(SEL.dlgParams)) update();
+    }, true);
+  }
+
+  private caption(d: Element) {
+    return (d.querySelector(SEL.dlgCaption)?.textContent ?? (d as HTMLElement).innerText.split("\n")[0] ?? "").trim();
+  }
+
+  private readDialogs() {
+    const openVis = (sel: string) => {
+      const d = document.querySelector(`${sel}[open]`);
+      return d && isShown(d) ? d : null;
+    };
+    const pick = openVis(SEL.dlgPickObject);
+    const ace = openVis(SEL.dlgPickAce);
+    const params = openVis(SEL.dlgParams);
+    const doc = getActiveDoc();
+    if (!pick && !ace && !params) {
+      this.dialogSession = null;
+      this.releaseRowLock();
+      if (this.typing) {
+        this.typing = null;
+        this.client.setPresence({ typing: null }, true);
+      }
+      return;
+    }
+    if (!doc || doc.kind !== "eventsheet") return;
+    if (!this.dialogSession || this.dialogSession.sheet !== doc.name) {
+      const st = this.sheets.get(doc.name);
+      const sel = st ? selectedPaths(parseContainer(st.root)) : [];
+      let mode: TypingState["mode"] = "edit";
+      if (pick) {
+        const cap = this.caption(pick);
+        mode = /action/i.test(cap) ? "action" : /condition/i.test(cap) ? "condition" : "other";
+      }
+      // anchor = the row just pressed (e.g. its "Add action" link), else the selected row
+      const press = this.lastPress && this.lastPress.sheet === doc.name && performance.now() - this.lastPress.t < 3000 ? this.lastPress.path : null;
+      this.dialogSession = { mode, anchor: press ?? sel[sel.length - 1] ?? null, sheet: doc.name };
+      const anchor = this.dialogSession.anchor;
+      if (anchor && this.client.live) {
+        const holder = this.rowLockHolder(doc.name, anchor);
+        if (holder) return this.kickOutOfRow(holder.sessionId);
+        this.releaseRowLock();
+        this.myRowLock = rowLockKey(doc.name, anchor);
+        this.client.acquireLock(this.myRowLock, 30_000);
+      }
+    }
+    const s = this.dialogSession;
+    const t: TypingState = { sheet: s.sheet, anchor: s.anchor, mode: s.mode, stage: params ? "params" : ace ? "ace" : "object" };
+    if (ace && !params) {
+      const m = /'(.+)'/.exec(this.caption(ace));
+      if (m) t.objectName = m[1];
+    }
+    if (params) {
+      const m = /Parameters for (.+?): (.+)$/.exec(this.caption(params));
+      if (m) {
+        t.objectName = m[1];
+        t.aceName = m[2];
+      }
+      t.params = [...params.querySelectorAll(SEL.paramControl)].map((p) => ((p as HTMLElement).innerText ?? "").trim().slice(0, 60)).slice(0, 8);
+    }
+    const key = JSON.stringify(t);
+    if (key !== JSON.stringify(this.typing)) {
+      this.typing = t;
+      this.client.setPresence({ typing: t });
+    }
+  }
+
+  // ------------------------------------------------------------------ overlays
+  private flash(sheet: string, path: Path, color: string) {
+    const st = this.sheets.get(sheet);
+    const n = st && nodeAt(parseContainer(st.root), path);
+    const rc = n && rowRect(n);
+    if (!rc) return;
+    const f = h("div", { className: "cc-flash" });
+    f.style.cssText = `left:${rc.left}px;top:${rc.top}px;width:${rc.width}px;height:${rc.height}px`;
+    f.style.setProperty("--c", color);
+    this.ui.root.append(f);
+    setTimeout(() => f.remove(), 1500);
+  }
+
+  private renderLoop() {
+    const draw = () => {
+      try {
+        this.draw();
+      } catch (e) {
+        log("draw error", e);
+      }
+      requestAnimationFrame(draw); // every frame: cursors are eased (Smoother)
+    };
+    requestAnimationFrame(draw);
+  }
+
+  private draw() {
+    this.overlay.replaceChildren();
+    if (!this.client.live) return;
+    const members = [...this.client.members.values()];
+    for (const [name, st] of this.sheets) {
+      if (!isVisible(st.root)) continue;
+      const paneRect = (st.root.closest(SEL.eventSheetBody) ?? st.root).getBoundingClientRect();
+      const tree = st.tree;
+      const layer = h("div", { className: "cc-layer" });
+      layer.style.cssText = `left:${paneRect.left}px;top:${paneRect.top}px;width:${paneRect.width}px;height:${paneRect.height}px`;
+      const local = (rc: DOMRect) => ({ x: rc.left - paneRect.left, y: rc.top - paneRect.top, w: rc.width, hh: rc.height });
+      for (const m of members) this.drawMember(m, name, tree, layer, local);
+      if (layer.childElementCount) this.overlay.append(layer);
+    }
+  }
+
+  private drawMember(
+    m: MemberState,
+    sheet: string,
+    tree: RowNode[],
+    layer: HTMLElement,
+    local: (rc: DOMRect) => { x: number; y: number; w: number; hh: number },
+  ) {
+    const p = m.presence;
+    const color = m.user.color;
+    const tag = (text: string) => {
+      const t = h("span", { className: "cc-seltag" }, text);
+      t.style.setProperty("--c", color);
+      t.style.setProperty("--tc", textOn(color));
+      return t;
+    };
+    // selections
+    if (p.selEvents?.sheet === sheet) {
+      p.selEvents.paths.forEach((path, i) => {
+        const n = nodeAt(tree, path);
+        const rc = n && rowRect(n);
+        if (!rc) return;
+        const l = local(rc);
+        const box = h("div", { className: "cc-rowsel" });
+        box.style.cssText = `left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${l.hh}px`;
+        box.style.setProperty("--c", color);
+        if (i === 0) box.append(tag(m.user.name));
+        layer.append(box);
+      });
+    }
+    // typing bubble (WhatsApp style) below the anchor row
+    if (p.typing?.sheet === sheet) {
+      const t = p.typing;
+      const n = t.anchor ? nodeAt(tree, t.anchor) : null;
+      const rc = n ? rowRect(n) : null;
+      const l = rc ? local(rc) : { x: 8, y: 4, w: 300, hh: 0 };
+      const bubble = h("div", { className: "cc-typing" });
+      bubble.style.setProperty("--c", color);
+      bubble.style.left = `${l.x + 24}px`;
+      bubble.style.top = `${l.y + l.hh + 2}px`;
+      const verb =
+        t.mode === "action" ? "is adding an action" : t.mode === "condition" ? "is adding a condition" : t.mode === "edit" ? "is editing" : "is adding";
+      bubble.append(avatar(m.user.name, color));
+      if (t.stage === "params" && t.aceName) {
+        bubble.append(h("span", { className: "cc-preview" }, `${t.objectName ?? ""} ▸ ${t.aceName}${t.params?.length ? ` (${t.params.join(", ")})` : ""}`));
+      } else {
+        bubble.append(h("span", {}, `${m.user.name} ${verb}${t.objectName ? `: ${t.objectName}` : ""}`));
+      }
+      const dots = h("span", { className: "cc-dots-anim" }, h("i"), h("i"), h("i"));
+      bubble.append(dots);
+      if (n && rc) {
+        // the row is locked for everyone else while this member's dialog edits it (D14)
+        const lock = h("div", { className: "cc-rowlock" });
+        lock.style.cssText = `left:${l.x}px;top:${l.y}px;width:${l.w}px;height:${l.hh}px`;
+        lock.style.setProperty("--c", color);
+        layer.append(lock);
+      }
+      layer.append(bubble);
+    }
+    // cursor
+    const c = p.cursor;
+    if (c && c.space === "eventsheet" && c.sheet === sheet) {
+      const n = c.path ? nodeAt(tree, c.path) : null;
+      const rc = n ? rowRect(n) : null;
+      if (rc) {
+        const l = local(rc);
+        const s = this.smooth.step(`${m.sessionId}:${sheet}`, l.x + c.fx * l.w, l.y + c.fy * l.hh);
+        layer.append(cursorEl(m.user.name, color, s.x, s.y, !!p.idle));
+      }
+    }
+  }
+
+  /** Host-side: send the whole sheet as canonical (drift repair). */
+  async sendSheetReplace(sheet: string) {
+    const r = this.sheetRoot(sheet);
+    if (!r) return this.ui.toast(`Open "${sheet}" first to resync it.`);
+    this.capturing = true;
+    const saved = this.saveSelection(sheet);
+    try {
+      const tree = parseContainer(r.root);
+      const items = this.copyNodes(r.body, tree);
+      if (items) this.client.submit({ k: "ev.sheetReplace", sheet, items });
+      else this.ui.toast(`Couldn't read "${sheet}" to resync it.`, "#E5484D");
+    } finally {
+      this.restoreSelection(sheet, saved);
+      this.capturing = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ drift detection
+  /** True when this client has nothing in flight for the sheet, so its DOM reflects server seq `head`. */
+  private isClean(sheet: string, st: SheetState): boolean {
+    if (this.applying || this.capturing || this.flushing || this.queue.get(sheet)?.length) return false;
+    if (this.client.pendingEventOps > 0 || this.anyDialogOpen() || performance.now() < this.quietUntil) return false;
+    // an unprocessed local edit (observer debounce still pending) is not drift yet
+    const now = parseContainer(st.root);
+    return now.length === st.tree.length && now.every((n, i) => n.deep === st.tree[i].deep);
+  }
+
+  private driftCheck() {
+    if (this.myRowLock) this.client.acquireLock(this.myRowLock, 30_000); // keep the row lock alive
+    const doc = getActiveDoc();
+    const sheet = this.client.live && doc?.kind === "eventsheet" ? doc.name : null;
+    const st = sheet ? this.sheets.get(sheet) : undefined;
+    if (!sheet || !st || !isVisible(st.root)) {
+      if (this.published) {
+        this.published = null;
+        this.client.setPresence({ sheetDigest: null });
+      }
+      this.setDrift(null);
+      return;
+    }
+    if (this.isClean(sheet, st)) {
+      const d: SheetDigest = { sheet, seq: this.client.head, rows: sheetDigestRows(st.tree) };
+      if (JSON.stringify(d) !== JSON.stringify(this.published)) {
+        this.published = d;
+        this.client.setPresence({ sheetDigest: d });
+      }
+    }
+    const mine = this.published;
+    if (!mine || mine.sheet !== sheet) return this.setDrift(null);
+    let other: MemberState | null = null;
+    for (const m of this.client.members.values()) {
+      const d = m.presence.sheetDigest;
+      if (d && d.sheet === sheet && d.seq === mine.seq && !digestsMatch(mine, d)) {
+        other = m;
+        break;
+      }
+    }
+    if (!other) return this.setDrift(null);
+    const now = Date.now();
+    if (!this.drift || this.drift.sheet !== sheet || this.drift.seq !== mine.seq || this.drift.with !== other.sessionId)
+      this.drift = { sheet, seq: mine.seq, with: other.sessionId, since: now };
+    const age = now - this.drift.since;
+    if (age < 3000) return;
+    const name = other.user.name;
+    if (this.client.role === "host" && age >= 4000 && now - (this.lastAutoRepair.get(sheet) ?? 0) > 30_000) {
+      // The host's copy is canonical (HANDOFF D12): repair automatically.
+      this.lastAutoRepair.set(sheet, now);
+      log("drift with", name, "on", sheet, "→ sending sheetReplace");
+      this.ui.toast(`"${sheet}" had drifted from ${name}'s copy. Sent your version to everyone.`, "#FFC53D", 6000);
+      this.ui.banner(`drift:${sheet}`, null);
+      quiet(this.sendSheetReplace(sheet));
+      return;
+    }
+    this.ui.banner(
+      `drift:${sheet}`,
+      this.client.role === "host"
+        ? `"${sheet}" differs from ${name}'s copy.`
+        : `"${sheet}" differs from ${name}'s copy. The host resyncs it automatically when they have it open, or:`,
+      "#FFC53D",
+      {
+        label: "Send my copy to everyone",
+        run: () => {
+          this.ui.banner(`drift:${sheet}`, null);
+          quiet(this.sendSheetReplace(sheet));
+        },
+      },
+    );
+  }
+
+  // ------------------------------------------------------------------ row locks (D14)
+  /** Member editing the row at `path` (or, with `orAncestor`, a row inside it), if not us. */
+  private rowLockHolder(sheet: string, path: Path, orAncestor = false): MemberState | null {
+    const covers = (anchor: Path) =>
+      orAncestor ? path.length <= anchor.length && path.every((v, i) => v === anchor[i]) : sameRow(anchor, path);
+    for (const m of this.client.members.values()) {
+      const t = m.presence.typing;
+      if (t?.sheet === sheet && t.anchor && covers(t.anchor)) return m;
+    }
+    // server locks cover the moment before presence arrives
+    for (const [key, sid] of this.client.locks) {
+      if (sid === this.client.sessionId || !key.startsWith(`ev:${sheet}:`)) continue;
+      const anchor = key.slice(4 + sheet.length).split(".").filter(Boolean).map(Number);
+      const m = this.client.members.get(sid);
+      if (m && covers(anchor)) return m;
+    }
+    return null;
+  }
+
+  private releaseRowLock() {
+    if (this.myRowLock) this.client.releaseLock(this.myRowLock);
+    this.myRowLock = null;
+  }
+
+  /** Someone else got the row first: close our dialog. */
+  private kickOutOfRow(holderSid: string) {
+    this.myRowLock = null;
+    this.dialogSession = null;
+    for (const sel of [SEL.dlgParams, SEL.dlgPickAce, SEL.dlgPickObject]) {
+      const d = document.querySelector(`${sel}[open]`);
+      if (d && isShown(d)) closeDialog(d);
+    }
+    const m = this.client.members.get(holderSid);
+    if (Date.now() - this.lastBlockToast < 2500) return;
+    this.lastBlockToast = Date.now();
+    this.ui.toast(`🔒 ${m?.user.name ?? "A collaborator"} is already editing that event. Try again when they're done.`, m?.user.color, 5000);
+  }
+
+  /** Block the user's own (trusted) input on rows other people are editing. */
+  private installRowLockGuard() {
+    const blocked = (m: MemberState) => {
+      if (Date.now() - this.lastBlockToast > 2500) {
+        this.lastBlockToast = Date.now();
+        this.ui.toast(`🔒 ${m.user.name} is editing this event right now.`, m.user.color, 3000);
+      }
+    };
+    const sheetAt = (target: Element) => {
+      const pane = target.closest?.(SEL.eventSheetPane);
+      const name = pane?.querySelector(SEL.paneCaptionText)?.textContent?.trim();
+      const st = name ? this.sheets.get(name) : undefined;
+      return name && st ? { name, st } : null;
+    };
+    const onPointer = (e: Event) => {
+      if (!e.isTrusted || !this.client.live || !health.enabled("events")) return;
+      const target = e.target as Element;
+      const at = sheetAt(target);
+      if (!at) return;
+      const path = pathOfElement(at.st.tree, target);
+      const m = path && this.rowLockHolder(at.name, path);
+      if (!m) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type === "pointerdown" || e.type === "dblclick") blocked(m);
+    };
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick", "contextmenu"]) window.addEventListener(type, onPointer, true);
+    // Remember which row a press landed on (runs after the guard, so blocked presses never count).
+    document.addEventListener(
+      "pointerdown",
+      (e) => {
+        const at = sheetAt(e.target as Element);
+        const path = at && pathOfElement(at.st.tree, e.target as Element);
+        this.lastPress = at && path ? { sheet: at.name, path, t: performance.now() } : null;
+      },
+      true,
+    );
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (!e.isTrusted || !this.client.live || !health.enabled("events")) return;
+        const destructive = e.key === "Delete" || e.key === "Backspace" || ((e.ctrlKey || e.metaKey) && /^[xX]$/.test(e.key));
+        if (!destructive) return;
+        const doc = getActiveDoc();
+        const st = doc?.kind === "eventsheet" ? this.sheets.get(doc.name) : undefined;
+        if (!doc || !st) return;
+        if ((e.target as Element).closest?.("input, textarea, [contenteditable]")) return;
+        for (const p of selectedPaths(parseContainer(st.root))) {
+          const m = this.rowLockHolder(doc.name, p, true);
+          if (m) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            blocked(m);
+            return;
+          }
+        }
+      },
+      true,
+    );
+  }
+
+  private setDrift(d: null) {
+    if (this.drift) this.ui.banner(`drift:${this.drift.sheet}`, null);
+    this.drift = d;
+  }
+
+  // ------------------------------------------------------------------ preview hook
+  /** Capture any not-yet-shared local edits right now (called before Preview). */
+  flushLocal() {
+    for (const name of this.sheets.keys()) this.onMutation(name);
+  }
+
+  /** Sheets with collaborator changes that haven't been applied here yet. */
+  queuedSheets(): { sheet: string; count: number }[] {
+    return [...this.queue].filter(([, q]) => q.length).map(([sheet, q]) => ({ sheet, count: q.length }));
+  }
+}
+
+export function cursorEl(name: string, color: string, x: number, y: number, idle: boolean): HTMLElement {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) color = "#888888"; // only validated hex reaches innerHTML
+  const el = h("div", { className: `cc-cursor${idle ? " idle" : ""}` });
+  el.style.transform = `translate(${x}px, ${y}px)`;
+  el.innerHTML = `<svg width="16" height="20" viewBox="0 0 16 20"><path d="M1 1 L1 16 L5 12 L8 19 L11 18 L8 11 L14 11 Z" fill="${color}" stroke="${textOn(color)}" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
+  const tg = h("span", { className: "cc-tag" }, name);
+  tg.style.setProperty("--c", color);
+  tg.style.setProperty("--tc", textOn(color));
+  el.append(tg);
+  return el;
+}
+
+function rowLockKey(sheet: string, path: Path): string {
+  return `ev:${sheet}:${path.join(".")}`;
+}
+
+function sameRow(a: Path, b: Path): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Close a Construct dialog: Escape first, then its Cancel/Close button if it's still shown. */
+function closeDialog(d: Element) {
+  synthKey(d, "Escape", "Escape", 27);
+  if (!isShown(d)) return;
+  const btn = [...d.querySelectorAll("button, ui-button")].find((b) => /^(cancel|close)$/i.test((b.textContent ?? "").trim()));
+  if (btn) (btn as HTMLElement).click();
+  else (d as HTMLDialogElement).close?.();
+}

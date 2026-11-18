@@ -1,0 +1,119 @@
+// Structural change notices (HANDOFF Phase 6). Adding, removing or renaming layouts, event sheets,
+// object types, families, timelines or flowcharts can't be synced live yet. When the local user does
+// one, we tell collaborators so they know to reload once the project is saved and shared.
+// Source: project-bar DOM. Collapsed folders keep their items in the DOM (verified r506.4).
+import type { NoticeOp } from "@cc/shared";
+import type { CollabClient } from "../client.js";
+import { SEL } from "../selectors.js";
+import { every, log } from "../dom.js";
+import type { UI } from "../ui/ui.js";
+
+const KIND_LABEL: Record<string, string> = {
+  layout: "layout",
+  eventSheet: "event sheet",
+  objectType: "object type",
+  family: "family",
+  timeline: "timeline",
+  flowchart: "flowchart",
+};
+
+/** Snapshot of structural project items as "kind\u0000name" keys. */
+export function snapshotProject(): Set<string> {
+  const out = new Set<string>();
+  const bar = document.querySelector(SEL.projectBar);
+  if (!bar) return out;
+  for (const kind of SEL.treeStructKinds) {
+    for (const it of bar.querySelectorAll(`${SEL.treeItem}.${kind}`)) {
+      if (it.classList.contains(SEL.treeParentClass)) continue;
+      // Root folders ("Layouts", "Object types", …): ui-tree > ui-treeitem-children > ui-treeitem (verified r506.4)
+      if (it.parentElement?.parentElement?.matches(SEL.tree)) continue;
+      const name = it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim();
+      if (name) out.add(`${kind}\u0000${name}`);
+    }
+  }
+  return out;
+}
+
+/** Human description of what changed between two snapshots, or null if nothing did. */
+export function describeChange(before: Set<string>, after: Set<string>): string | null {
+  const added = [...after].filter((k) => !before.has(k)).map(split);
+  const removed = [...before].filter((k) => !after.has(k)).map(split);
+  if (!added.length && !removed.length) return null;
+  const parts: string[] = [];
+  // a removal and an addition of the same kind in one step is a rename
+  for (const a of [...added]) {
+    const r = removed.find((x) => x.kind === a.kind);
+    if (r && added.filter((x) => x.kind === a.kind).length === 1 && removed.filter((x) => x.kind === a.kind).length === 1) {
+      parts.push(`renamed ${KIND_LABEL[a.kind] ?? a.kind} "${r.name}" to "${a.name}"`);
+      added.splice(added.indexOf(a), 1);
+      removed.splice(removed.indexOf(r), 1);
+    }
+  }
+  const list = (xs: { kind: string; name: string }[]) =>
+    xs.slice(0, 3).map((x) => `${KIND_LABEL[x.kind] ?? x.kind} "${x.name}"`).join(", ") + (xs.length > 3 ? ` and ${xs.length - 3} more` : "");
+  if (added.length) parts.push(`added ${list(added)}`);
+  if (removed.length) parts.push(`deleted ${list(removed)}`);
+  return parts.join("; ");
+}
+
+function split(k: string) {
+  const [kind, name] = k.split("\u0000");
+  return { kind, name };
+}
+
+export class StructureWatch {
+  private base: Set<string> | null = null;
+  private candidate: { key: string; snap: Set<string> } | null = null;
+  private lastInput = 0;
+
+  constructor(
+    private client: CollabClient,
+    private ui: UI,
+  ) {
+    for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => (this.lastInput = Date.now()), { capture: true, passive: true });
+    client.on("status", (s) => {
+      if (s === "live") this.base = snapshotProject();
+    });
+    client.on("op", (op, sid) => {
+      if (op.k !== "struct.notice" || sid === client.sessionId) return;
+      const who = client.members.get(sid)?.user.name ?? "A collaborator";
+      const what = String((op as NoticeOp).what).slice(0, 300);
+      this.ui.banner(
+        `struct:${sid}`,
+        `${who} ${what}. Project structure doesn't sync live yet: reload the project once ${who} has saved and shared it.`,
+        "#FFC53D",
+        { label: "Dismiss", run: () => this.ui.banner(`struct:${sid}`, null) },
+      );
+    });
+    every(2000, () => this.scan());
+  }
+
+  private scan() {
+    if (!this.client.live) return;
+    // A new or renamed item shows a placeholder name while its inline name editor is open.
+    if (document.activeElement?.matches(SEL.treeEditInput)) return;
+    const snap = snapshotProject();
+    if (!this.base) {
+      this.base = snap;
+      return;
+    }
+    const key = [...snap].sort().join("\u0001");
+    const baseKey = [...this.base].sort().join("\u0001");
+    if (key === baseKey) {
+      this.candidate = null;
+      return;
+    }
+    // Require the change to be stable across two scans (Construct re-renders the tree in steps).
+    if (!this.candidate || this.candidate.key !== key) {
+      this.candidate = { key, snap };
+      return;
+    }
+    const what = describeChange(this.base, snap);
+    this.base = snap;
+    this.candidate = null;
+    // Only report changes the local user made (recent input), not e.g. a project reload.
+    if (!what || Date.now() - this.lastInput > 15_000) return;
+    log("structure change:", what);
+    this.client.submit({ k: "struct.notice", what });
+  }
+}

@@ -1,0 +1,614 @@
+// Construct Collab desktop app (Tauri v2).
+//
+// Windows:
+//   home   - local page (app/web): profile, host/join, status. While hosting, it also runs the room
+//            authority (RoomCore, TypeScript) and uses the `host_*` commands below as its sockets.
+//   editor - https://editor.construct.net with the collab core injected before any page script.
+//            The editor's CSP forbids page WebSockets, so its connection lives here (`net_*`).
+//
+// The native side is deliberately dumb: it moves text frames between WebSockets and the webviews.
+// All collaboration logic stays in TypeScript (shared/, core/), the same code the tests cover.
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tauri::async_runtime::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+
+/// The collab core + crash guard, bundled by tools/build.mjs.
+const CORE_JS: &str = include_str!("../../dist/core.js");
+const EDITOR_URL: &str = "https://editor.construct.net/";
+
+// ------------------------------------------------------------------------------------------
+// State
+// ------------------------------------------------------------------------------------------
+
+struct NetClient {
+    tx: UnboundedSender<Message>,
+    task: JoinHandle<()>,
+}
+
+struct Host {
+    port: u16,
+    conns: Arc<Mutex<HashMap<String, UnboundedSender<Message>>>>,
+    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    accept: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct AppState {
+    config: Mutex<Value>,
+    room: Mutex<Value>,
+    editor_status: Mutex<Value>,
+    clients: Mutex<HashMap<String, NetClient>>,
+    host: Mutex<Option<Host>>,
+    profile_dir: Mutex<Option<PathBuf>>,
+    allow_guests: bool,
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    let st = app.state::<AppState>();
+    let pd = st.profile_dir.lock().unwrap().clone();
+    pd.unwrap_or_else(|| app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+fn config_file(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("config.json")
+}
+
+// ------------------------------------------------------------------------------------------
+// Profile / room / status (shared between the two windows)
+// ------------------------------------------------------------------------------------------
+
+#[tauri::command]
+fn get_config(state: tauri::State<AppState>) -> Value {
+    state.config.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_config(app: AppHandle, state: tauri::State<AppState>, config: Value) -> Result<(), String> {
+    let path = config_file(&app);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let profile = config.get("profile").cloned().unwrap_or(Value::Null);
+    *state.config.lock().unwrap() = config;
+    if !profile.is_null() {
+        let _ = app.emit("cc://profile", profile);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn app_state(state: tauri::State<AppState>) -> Value {
+    let cfg = state.config.lock().unwrap();
+    json!({
+        "profile": cfg.get("profile").cloned().unwrap_or(Value::Null),
+        "room": state.room.lock().unwrap().clone(),
+        "allowGuests": state.allow_guests,
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn set_room_inner(app: &AppHandle, room: Value) {
+    *app.state::<AppState>().room.lock().unwrap() = room.clone();
+    let _ = app.emit("cc://room", room);
+}
+
+/// Home window: join/host/leave. `room` = { url, password?, name?, hosting? } or null.
+#[tauri::command]
+fn set_room(app: AppHandle, room: Value) {
+    set_room_inner(&app, room);
+}
+
+/// Editor window: the user clicked "Leave room".
+#[tauri::command]
+fn leave_room(app: AppHandle) {
+    set_room_inner(&app, Value::Null);
+}
+
+#[tauri::command]
+fn get_room(state: tauri::State<AppState>) -> Value {
+    state.room.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn editor_status(app: AppHandle, state: tauri::State<AppState>, status: Value) {
+    let mut s = status;
+    s["open"] = json!(true);
+    *state.editor_status.lock().unwrap() = s.clone();
+    let _ = app.emit_to("home", "cc://editor-status", s);
+}
+
+#[tauri::command]
+fn get_editor_status(app: AppHandle, state: tauri::State<AppState>) -> Value {
+    let open = app.get_webview_window("editor").is_some();
+    let mut s = state.editor_status.lock().unwrap().clone();
+    if !s.is_object() {
+        s = json!({});
+    }
+    s["open"] = json!(open);
+    s
+}
+
+#[tauri::command]
+fn show_home(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("home") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+// async: creating a window from a synchronous command deadlocks on Windows.
+async fn open_editor(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("editor") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    build_editor(&app).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn build_editor(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let url = WebviewUrl::External(EDITOR_URL.parse().expect("valid url"));
+    let mut b = WebviewWindowBuilder::new(app, "editor", url)
+        .title("Construct 3 · Construct Collab")
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(900.0, 600.0)
+        .maximized(true)
+        .initialization_script(CORE_JS);
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(dir) = app.state::<AppState>().profile_dir.lock().unwrap().clone() {
+        b = b.data_directory(dir.join("webview"));
+    }
+    b = b.on_download(|_webview, _event| true);
+    // Construct opens previews (and some sign-in/cloud dialogs) with window.open and talks to them
+    // through the opener, so create real child windows instead of the platform default (which
+    // on macOS opens nothing).
+    let app_ = app.clone();
+    b = b.on_new_window(move |url, features| {
+        let n = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let built = WebviewWindowBuilder::new(&app_, format!("popup-{n}"), WebviewUrl::External("about:blank".parse().expect("valid url")))
+            .window_features(features)
+            .initialization_script(POPUP_JS)
+            .title(url.host_str().unwrap_or("Construct 3"))
+            .on_document_title_changed(|w, title| {
+                let _ = w.set_title(&title);
+            })
+            .build();
+        match built {
+            Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+            Err(_) => tauri::webview::NewWindowResponse::Allow,
+        }
+    });
+    b.build()
+}
+
+static POPUP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Popups (game previews) must not see WebView2's `chrome.webview` host bridge: Construct's runtime
+/// takes it to mean "running inside Construct's own Windows desktop export", messages the host and
+/// waits forever on "Please wait, loading…" (verified r506.4). Previews don't need our IPC anyway.
+const POPUP_JS: &str = "try { if (window.chrome && window.chrome.webview) delete window.chrome.webview; } catch (e) {}";
+
+// ------------------------------------------------------------------------------------------
+// Editor connection: one WebSocket client per editor window
+// ------------------------------------------------------------------------------------------
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum NetEvent {
+    Open,
+    Msg { data: String },
+    Close { reason: String },
+}
+
+fn stop_client(state: &AppState, label: &str) {
+    if let Some(c) = state.clients.lock().unwrap().remove(label) {
+        let _ = c.tx.send(Message::Close(None));
+        let task = c.task;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            task.abort();
+        });
+    }
+}
+
+#[tauri::command]
+fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String, on_event: Channel<NetEvent>) -> Result<(), String> {
+    let label = window.label().to_string();
+    stop_client(&state, &label);
+    if !(url.starts_with("ws://") || url.starts_with("wss://")) {
+        return Err("Room address must look like ws://<ip>:47800/ws".into());
+    }
+    let (tx, mut rx) = unbounded_channel::<Message>();
+    let ch = on_event.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        let conn = tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::connect_async(url.as_str())).await;
+        let ws = match conn {
+            Ok(Ok((ws, _))) => ws,
+            Ok(Err(e)) => {
+                let _ = ch.send(NetEvent::Close { reason: format!("Can't reach {}: {}", host_of(&url), e) });
+                return;
+            }
+            Err(_) => {
+                let _ = ch.send(NetEvent::Close { reason: format!("Can't reach {} (timed out). Is the host running, and are you on the same network/VPN?", host_of(&url)) });
+                return;
+            }
+        };
+        let _ = ch.send(NetEvent::Open);
+        let (mut write, mut read) = ws.split();
+        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        ping.tick().await;
+        let reason = loop {
+            tokio::select! {
+                incoming = read.next() => match incoming {
+                    Some(Ok(Message::Text(t))) => { let _ = ch.send(NetEvent::Msg { data: t.to_string() }); }
+                    Some(Ok(Message::Close(f))) => break f.map(|f| f.reason.to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "Disconnected".into()),
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => break format!("Connection lost ({e})"),
+                    None => break "Connection lost".into(),
+                },
+                out = rx.recv() => match out {
+                    Some(m) => {
+                        let closing = matches!(m, Message::Close(_));
+                        if write.send(m).await.is_err() { break "Connection lost".into(); }
+                        if closing { break "Disconnected".into(); }
+                    }
+                    None => break "Disconnected".into(),
+                },
+                _ = ping.tick() => { if write.send(Message::Ping(Vec::new().into())).await.is_err() { break "Connection lost".into(); } }
+            }
+        };
+        let _ = ch.send(NetEvent::Close { reason });
+    });
+    state.clients.lock().unwrap().insert(label, NetClient { tx, task });
+    Ok(())
+}
+
+fn host_of(url: &str) -> String {
+    url.trim_start_matches("ws://").trim_start_matches("wss://").trim_end_matches("/ws").to_string()
+}
+
+#[tauri::command]
+fn net_send(window: WebviewWindow, state: tauri::State<AppState>, data: String) {
+    if let Some(c) = state.clients.lock().unwrap().get(window.label()) {
+        let _ = c.tx.send(Message::text(data));
+    }
+}
+
+#[tauri::command]
+fn net_close(window: WebviewWindow, state: tauri::State<AppState>) {
+    stop_client(&state, window.label());
+}
+
+// ------------------------------------------------------------------------------------------
+// Hosting: a WebSocket server whose connections are relayed to the home window's RoomCore
+// ------------------------------------------------------------------------------------------
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum HostEvent {
+    Open { id: String },
+    Msg { id: String, data: String },
+    Close { id: String },
+}
+
+static CONN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[tauri::command]
+async fn host_start(state: tauri::State<'_, AppState>, port: u16, on_event: Channel<HostEvent>) -> Result<u16, String> {
+    if let Some(h) = state.host.lock().unwrap().take() {
+        stop_host(h);
+    }
+    let listener = TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            format!("Port {port} is already in use. Is another host (or Construct Collab) already running on this computer? Close it or pick another port.")
+        } else {
+            format!("Couldn't start hosting on port {port}: {e}")
+        }
+    })?;
+    let actual = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let conns: Arc<Mutex<HashMap<String, UnboundedSender<Message>>>> = Arc::default();
+    let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
+    let (c2, t2) = (conns.clone(), tasks.clone());
+    let accept = tauri::async_runtime::spawn(async move {
+        loop {
+            let Ok((stream, _addr)) = listener.accept().await else { continue };
+            let _ = stream.set_nodelay(true);
+            let ch = on_event.clone();
+            let conns = c2.clone();
+            let task = tauri::async_runtime::spawn(async move {
+                let Ok(Ok(ws)) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async(stream)).await else { return };
+                let id = format!("c{}", CONN_COUNTER.fetch_add(1, Ordering::Relaxed));
+                let (tx, mut rx) = unbounded_channel::<Message>();
+                conns.lock().unwrap().insert(id.clone(), tx);
+                let _ = ch.send(HostEvent::Open { id: id.clone() });
+                let (mut write, mut read) = ws.split();
+                let mut ping = tokio::time::interval(Duration::from_secs(20));
+                ping.tick().await;
+                loop {
+                    tokio::select! {
+                        incoming = read.next() => match incoming {
+                            Some(Ok(Message::Text(t))) => { let _ = ch.send(HostEvent::Msg { id: id.clone(), data: t.to_string() }); }
+                            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                            Some(Ok(_)) => {}
+                        },
+                        out = rx.recv() => match out {
+                            Some(m) => {
+                                let closing = matches!(m, Message::Close(_));
+                                if write.send(m).await.is_err() || closing { break; }
+                            }
+                            None => break,
+                        },
+                        _ = ping.tick() => { if write.send(Message::Ping(Vec::new().into())).await.is_err() { break; } }
+                    }
+                }
+                conns.lock().unwrap().remove(&id);
+                let _ = ch.send(HostEvent::Close { id });
+            });
+            let mut ts = t2.lock().unwrap();
+            ts.retain(|t| !t.inner().is_finished());
+            ts.push(task);
+        }
+    });
+    *state.host.lock().unwrap() = Some(Host { port: actual, conns, tasks, accept });
+    Ok(actual)
+}
+
+fn stop_host(h: Host) {
+    h.accept.abort();
+    for (_, tx) in h.conns.lock().unwrap().drain() {
+        let _ = tx.send(Message::Close(None));
+    }
+    let tasks: Vec<_> = h.tasks.lock().unwrap().drain(..).collect();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for t in tasks {
+            t.abort();
+        }
+    });
+}
+
+/// Send one text frame to several connections (the room routes each message to its targets).
+#[tauri::command]
+fn host_send(state: tauri::State<AppState>, ids: Vec<String>, data: String) {
+    let host = state.host.lock().unwrap();
+    let Some(h) = host.as_ref() else { return };
+    let conns = h.conns.lock().unwrap();
+    let msg = Message::text(data);
+    for id in ids {
+        if let Some(tx) = conns.get(&id) {
+            let _ = tx.send(msg.clone());
+        }
+    }
+}
+
+#[tauri::command]
+fn host_drop(state: tauri::State<AppState>, id: String) {
+    if let Some(h) = state.host.lock().unwrap().as_ref() {
+        if let Some(tx) = h.conns.lock().unwrap().remove(&id) {
+            let _ = tx.send(Message::Close(None));
+        }
+    }
+}
+
+#[tauri::command]
+fn host_stop(state: tauri::State<AppState>) {
+    if let Some(h) = state.host.lock().unwrap().take() {
+        stop_host(h);
+    }
+}
+
+#[tauri::command]
+fn host_port(state: tauri::State<AppState>) -> Option<u16> {
+    state.host.lock().unwrap().as_ref().map(|h| h.port)
+}
+
+// ------------------------------------------------------------------------------------------
+// Room persistence (room.json + content-addressed blobs), so a restarted host resumes
+// ------------------------------------------------------------------------------------------
+
+fn room_dir(app: &AppHandle, slug: &str) -> Result<PathBuf, String> {
+    let ok = !slug.is_empty() && slug.len() <= 64 && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !ok {
+        return Err("bad room id".into());
+    }
+    Ok(data_dir(app).join("rooms").join(slug))
+}
+
+fn is_hash(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Serialize)]
+struct SavedRoom {
+    state: String,
+    blobs: Vec<(String, String)>,
+}
+
+#[tauri::command]
+fn room_load(app: AppHandle, slug: String) -> Result<Option<SavedRoom>, String> {
+    let dir = room_dir(&app, &slug)?;
+    let Ok(state) = std::fs::read_to_string(dir.join("room.json")) else { return Ok(None) };
+    let mut blobs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir.join("blobs")) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(hash) = name.strip_suffix(".json") else { continue };
+            if !is_hash(hash) {
+                continue;
+            }
+            if let Ok(s) = std::fs::read_to_string(e.path()) {
+                blobs.push((hash.to_string(), s));
+            }
+        }
+    }
+    Ok(Some(SavedRoom { state, blobs }))
+}
+
+#[tauri::command]
+fn room_save(app: AppHandle, slug: String, state: String, blobs: Vec<(String, String)>) -> Result<(), String> {
+    let dir = room_dir(&app, &slug)?;
+    std::fs::create_dir_all(dir.join("blobs")).map_err(|e| e.to_string())?;
+    for (hash, data) in blobs {
+        if !is_hash(&hash) {
+            continue;
+        }
+        let p = dir.join("blobs").join(format!("{hash}.json"));
+        if !p.exists() {
+            std::fs::write(p, data).map_err(|e| e.to_string())?;
+        }
+    }
+    let tmp = dir.join("room.json.tmp");
+    std::fs::write(&tmp, state).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dir.join("room.json")).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn room_forget(app: AppHandle, slug: String) -> Result<(), String> {
+    let dir = room_dir(&app, &slug)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------
+// Addresses teammates can use to reach this computer
+// ------------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Addr {
+    ip: String,
+    name: String,
+    kind: &'static str,
+}
+
+#[tauri::command]
+fn local_addresses() -> Vec<Addr> {
+    let mut out = Vec::new();
+    for i in if_addrs::get_if_addrs().unwrap_or_default() {
+        let std::net::IpAddr::V4(v4) = i.ip() else { continue };
+        if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+            continue;
+        }
+        let o = v4.octets();
+        let lname = i.name.to_lowercase();
+        let kind = if lname.contains("tailscale") || (o[0] == 100 && (64..128).contains(&o[1])) {
+            "tailscale"
+        } else if lname.contains("radmin") || o[0] == 26 {
+            "radmin"
+        } else if lname.contains("zerotier") || lname.starts_with("zt") {
+            "zerotier"
+        } else if v4.is_private() {
+            "lan"
+        } else {
+            "other"
+        };
+        out.push(Addr { ip: v4.to_string(), name: i.name.clone(), kind });
+    }
+    let rank = |k: &str| match k {
+        "tailscale" => 0,
+        "radmin" => 1,
+        "zerotier" => 2,
+        "lan" => 3,
+        _ => 4,
+    };
+    out.sort_by_key(|a| rank(a.kind));
+    out
+}
+
+// ------------------------------------------------------------------------------------------
+// App
+// ------------------------------------------------------------------------------------------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let state = AppState { allow_guests: std::env::var("CC_ALLOW_GUESTS").is_ok_and(|v| v == "1"), ..Default::default() };
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            get_config, set_config, app_state, set_room, leave_room, get_room, editor_status, get_editor_status,
+            show_home, open_editor, net_connect, net_send, net_close, host_start, host_send, host_drop, host_stop,
+            host_port, room_load, room_save, room_forget, local_addresses
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            // CC_PROFILE=<name>: a separate profile (config, rooms and Construct sign-in), so two
+            // copies of the app can run side by side for testing.
+            if let Ok(p) = std::env::var("CC_PROFILE") {
+                let safe: String = p.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+                if !safe.is_empty() {
+                    let base = handle.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    *handle.state::<AppState>().profile_dir.lock().unwrap() = Some(base.join("profiles").join(safe));
+                }
+            }
+            if let Ok(s) = std::fs::read_to_string(config_file(&handle)) {
+                if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                    *handle.state::<AppState>().config.lock().unwrap() = v;
+                }
+            }
+            let mut b = WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
+                .title("Construct Collab")
+                .inner_size(460.0, 760.0)
+                .min_inner_size(400.0, 560.0)
+                .resizable(true);
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(dir) = handle.state::<AppState>().profile_dir.lock().unwrap().clone() {
+                b = b.data_directory(dir.join("webview"));
+            }
+            b.build()?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            match (window.label(), event) {
+                // Closing home while Construct is open just hides it (reopen it from the Collab panel).
+                ("home", WindowEvent::CloseRequested { api, .. }) if app.get_webview_window("editor").is_some() => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                ("editor", WindowEvent::Destroyed) => {
+                    let st = app.state::<AppState>();
+                    stop_client(&st, "editor");
+                    *st.editor_status.lock().unwrap() = Value::Null;
+                    let _ = app.emit_to("home", "cc://editor-status", json!({ "open": false }));
+                    match app.get_webview_window("home") {
+                        Some(home) if home.is_visible().unwrap_or(false) || st.host.lock().unwrap().is_some() => {
+                            let _ = home.show();
+                            let _ = home.set_focus();
+                        }
+                        _ => app.exit(0),
+                    }
+                }
+                _ => {}
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Construct Collab")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                show_home(app.clone());
+            }
+            if let RunEvent::Exit = event {
+                if let Some(h) = app.state::<AppState>().host.lock().unwrap().take() {
+                    stop_host(h);
+                }
+            }
+        });
+}

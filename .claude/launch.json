@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "collab-host-dev",
+      "runtimeExecutable": "C:\\Program Files\\nodejs\\node.exe",
+      "runtimeArgs": ["server/dist/cli.js", "host", "--name", "Dev room", "--allow-guests", "--serve", "/dev/=app/dist", "--serve", "/addon/=addon", "--serve", "/devtools/=tools/devrelay"],
+      "port": 47800
+    }
+  ]
+}

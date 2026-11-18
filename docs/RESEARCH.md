@@ -1,0 +1,305 @@
+# Research Findings — Construct Collab
+
+> Phase: **Research complete (2026-11-17)**. Tested against **Construct 3 r506.4** (stable) at `https://editor.construct.net`, Chromium-based browser, guest (unlicensed) session.
+>
+> Every finding is tagged with how sure we are:
+> - ✅ **VERIFIED LIVE**: tested by running code inside the real editor.
+> - 📘 **DOCUMENTED**: stated in the official Addon SDK docs or SDK repo.
+> - 🧪 **ASSUMED / SPIKE NEEDED**: believed true but **not yet verified**. Each one has an entry in the Phase 0 spike checklist in [HANDOFF.md](HANDOFF.md).
+
+---
+
+## 1. TL;DR
+
+1. **Construct has no built-in real-time collaboration.** The official manual recommends Git/SVN with the project saved as a folder. Everything here has to be built.
+2. **Addon editor scripts run as ordinary JavaScript in the editor page (main window).** ✅ `globalThis.SDK` exists on the main `window`. So an addon can read and change the DOM, add UI, observe the editor, and call the SDK, all from inside the editor.
+3. **The editor SDK is real but narrow.** It can read and write instance transforms and properties, create instances and object types, edit animations and frames (image blobs), and add (only add) events. It has **no change events, no selection API, no instance delete, no "list all object types", and no create layout or create event sheet**. ✅ (method list taken from live prototypes, see §3)
+4. **The editor's CSP blocks almost all networking from inside the page.** ✅ An addon **cannot** open a WebSocket to our server. Allowed: `fetch`/`EventSource` to `http://localhost:*`, and WebRTC (not covered by CSP). Blocked: `ws://localhost`, `127.0.0.1`, and every non-Construct host.
+   → Networking has to go through a **Chrome extension** (recommended), a **localhost companion app** (HTTP + SSE), or **WebRTC**.
+5. **The event sheet is plain DOM, not a canvas.** ✅ Rows, selection state (`selected` attribute), nesting (`--nest-level`) and the Add condition/action dialogs can all be observed and drawn over.
+6. **Breakthrough: the event clipboard is fully scriptable.** ✅
+   - A **synthetic** `ClipboardEvent('paste')` with a JSON `DataTransfer` inserts events, with no user gesture and no OS clipboard involved.
+   - A **synthetic** `ClipboardEvent('copy')` serialises the current selection to JSON.
+   - A **synthetic** `Delete` keydown deletes the selection.
+   - **Synthetic pointer events** on `.conditionBlock` / `.conditionDescCell` select rows.
+   → Event sheets can be read and written with full fidelity (any event type, comments, groups…) by driving Construct's own copy, paste and delete code paths. Those code paths also handle validation and undo.
+7. **The layout view is a single WebGL canvas** (`canvas.layoutView`). Overlays (remote cursors, selection boxes) must be DOM layered on top, positioned with a layout↔screen transform. The status bar text `Mouse: (x, y)` and `Zoom: N%` is DOM ✅, and `SDK.UI.ILayoutView.LayoutToClientDevice()` exists ✅.
+8. **The project bar, tabs, properties bar and dialogs are DOM custom elements** (`ui-tree`, `ui-treeitem.layout`, `ui-treeitem.eventSheet`, `ui-tab`, `ui-propertygrid`, `dialog#parametersDialog`, …) ✅. That makes coloured presence dots, lock badges and "typing…" bubbles straightforward to add.
+9. **Themes are CSS-only addons.** 📘 Core colours are *not* exposed as a stable set of CSS variables. ✅ Theme-compatible UI should (a) reuse Construct's own custom elements and classes so themes restyle it automatically, and (b) sample computed colours at runtime.
+
+**Overall verdict:** every feature in the brief is achievable. The layout, cursor, tab, project-bar dot, typing indicator, image lock and event sync features rest on verified mechanisms. The remaining unknowns are listed as spikes (§9) and none of them would block the project.
+
+---
+
+## 2. What Construct addons can be
+
+📘 Four addon types (Addon SDK manual home page):
+
+| Type | What it is | Useful to us? |
+|---|---|---|
+| **Plugin** | New object type with ACEs. Has **editor scripts** (`plugin.js`, `type.js`, `instance.js`) **and** runtime scripts. Can be *single-global*. Can be **bundled into a project** (`SetCanBeBundled`). | **Yes. This is the host for the in-editor "collab core".** |
+| Behavior | Adds behaviours to objects. | No |
+| Effect | GLSL/WGSL shaders. | No |
+| **Theme** | Extra CSS stylesheets for the editor. | Optional: we could ship a small theme-addon CSS, but plugins can inject CSS themselves. |
+
+- SDK v1 is retired (r450+). **We use SDK v2.** 📘
+- **Developer Mode** loads an unpacked addon from a local HTTP server, so we don't need to rebuild `.c3addon` for every change. 📘 (Guide: "Enabling/Using Developer Mode". There is also a "Safe mode" for recovering from broken addons.)
+- TypeScript is supported, and the SDK samples ship `.ts` versions. 📘
+- Addon editor scripts run in the **main editor window context**. ✅ `globalThis.SDK` was present on `window` and the editor's own globals are minified (`OEi`, `jue`, `Vtn`…). **Never depend on minified internal names: they change every release.**
+
+### How the addon gets an `IProject`
+The SDK gives addons a project handle only through their own objects:
+- `SDK.ITypeBase` → `GetObjectType()` → `IObjectType.GetProject()`
+- `SDK.IInstanceBase.GetProject()`
+- `IDrawParams.GetLayoutView()` → `ILayoutView.GetProject()` (inside a world plugin's `Draw`)
+
+So the collab plugin **must be added to the project** (a single-global "Collab" object, like adding the Keyboard object). When the project loads, our `ITypeBase` constructor runs and we get the `IProject`. 📘 + 🧪 (timing to be confirmed in spike S1)
+
+This is good for the product anyway. The project then carries the collab config (room ID, server URL), and with bundling every collaborator automatically runs **the same core version**.
+
+---
+
+## 3. Editor SDK surface (complete, from live prototypes ✅)
+
+Pulled from `Object.getOwnPropertyNames(SDK.X.prototype)` in r506.4:
+
+| Interface | Methods (relevant ones **bold**) |
+|---|---|
+| `IProject` | GetName, GetRuntime, **GetSystemType**, GetSingleGlobalObjectType, **CreateObjectType**, CreateFamily, **GetObjectTypeByName**, GetFamilyByName, GetObjectClassByName, **GetObjectClassBySID**, **GetInstanceByUID**, AddOrReplaceProjectFile, GetProjectFileBySID, GetProjectFileByName, GetProjectFileByExportPath, ShowImportAudioDialog, EnsureFontLoaded, UndoPointChangeObjectInstancesProperty |
+| `IObjectType` | GetImage, **EditImage**, **GetAnimations**, EditAnimations, **AddAnimation**, **CreateWorldInstance**, **GetAllInstances**, IsInContainer, GetContainer, CreateContainer, GetProject, GetName, Delete |
+| `IObjectInstance` | GetProject, GetObjectType, **GetUID**, **GetPropertyValue**, GetTimelinePropertyValue, **SetPropertyValue** |
+| `IWorldInstance` | GetBoundingBox, **GetQuad**, GetColor, GetOpacity, SetOpacity, **Get/SetX, Get/SetY, Get/SetXY**, SetXYZ, Get/SetZElevation, **Get/SetWidth, Get/SetHeight, SetSize**, Get/SetDepth, Get/SetOrigin(X/Y), **Get/SetAngle**, Quaternion/Euler 3D rotation, **GetLayer, GetLayout**, ApplyBlendMode, Sampling, material props, GetUID, Get/SetPropertyValue |
+| `IAnimation` | GetName, GetObjectType, **GetFrames, AddFrame**, Get/SetSpeed, Looping, PingPong, RepeatCount, RepeatTo, **Delete** |
+| `IAnimationFrame` | GetWidth/Height, **GetBlob, ReplaceBlobAndDecode**, Get/SetDuration, Get/SetOriginX/Y, **AddImagePoint, GetImagePoints, GetCollisionPoly**, **Delete** |
+| `IImagePoint` | Get/SetName, Get/SetX, Get/SetY |
+| `ICollisionPoly` | Reset, IsDefault, **GetPoints, SetPoints** |
+| `ILayout` | GetName, GetProject, GetEventSheet, GetAllLayers |
+| `ILayer` | GetName, GetLayout |
+| `IEventSheet` | GetName, GetProject, GetRoot |
+| `IEventParentRow` | **AddEventBlock** (only) |
+| `IEventBlock` | **AddCondition, AddAction**, AddEventBlock |
+| `IFamily` / `IContainer` | members get/set, delete |
+| `IProjectFile` | GetName, GetPath, GetBlob, GetSID |
+| `SDK.UI.ILayoutView` | GetProject, **GetZoomFactor**, GetViewMode, **LayoutToClientDevice(X/Y)**, SetDeviceTransform, SetDefaultTransform, Refresh, **GetLayout**, GetActiveLayer |
+| `SDK.UI.Util` | ShowLongTextPropertyDialog, AddDragDropFileImportHandler |
+| `IWorldInstanceBase` (our own plugin instances) | **Draw(iRenderer, iDrawParams)**, OnPlacedInLayout, OnPropertyChanged, … |
+
+### Gaps that matter
+| Missing | Consequence | Workaround |
+|---|---|---|
+| No change notifications for built-in objects | Can't subscribe to "instance moved" | **Poll** the active layout's instances (cheap diff), and observe the DOM (properties bar, tabs, event rows) |
+| No selection API | Can't ask "what is selected?" | Properties bar DOM shows the selected object's name/UID ✅. Event selection = `[selected]` attributes ✅ |
+| No instance delete | Can't apply a remote delete via SDK | 🧪 Synthetic selection + `Delete` in the layout view (spike S7); fallback = checkpoint resync |
+| No list of all object types | Can't enumerate the project | Read names from the project bar DOM (`ui-treeitem.objectType`), then `GetObjectTypeByName` |
+| No create/rename layout or event sheet | Structural changes can't go through the SDK | 🧪 Drive the project-bar context menus synthetically (spike S8); fallback = checkpoint resync |
+| `IEventBlock` can only add | Can't edit, delete or move events | **Clipboard pipeline** (§5) ✅ |
+| No event SIDs exposed | Events have no stable ID in DOM or clipboard JSON (verified: copied JSON has **no** `sid`) ✅ | Address events by **tree path** (`[3,0,2]`) with server-side path transformation (see ARCHITECTURE §6) |
+| No way to choose a UID when creating | Remote-created instances get different UIDs on each client | Keep a per-session **UID map** (`globalId ↔ localUid`); checkpoints re-align (ARCHITECTURE §7) |
+
+---
+
+## 4. Networking constraints (CSP) ✅
+
+The editor's `Content-Security-Policy` header (r506.4):
+
+```
+default-src 'self' blob: https://downloads.construct.net https://downloads.scirra.com;
+connect-src 'self' blob: data: wss://signalling.construct.net wss://build.construct.net
+            wss://minify.construct.net https://downloads.construct.net https://downloads.scirra.com
+            http://localhost:* https://localhost:*;
+frame-src 'self' https://account.construct.net ... ;
+style-src 'self' blob: 'unsafe-inline' http://localhost:*;
+img-src 'self' https://construct-static.com ... data: blob: http://localhost:*;
+object-src 'none'; frame-ancestors 'none';
+```
+
+Live tests from inside the editor page:
+
+| Attempt | Result |
+|---|---|
+| `new WebSocket('ws://localhost:47111')` | ❌ CSP violation (`connect-src`) |
+| `new WebSocket('ws://127.0.0.1:…')` | ❌ CSP violation |
+| `new WebSocket('wss://echo.websocket.org')` | ❌ CSP violation |
+| `fetch('http://localhost:47111/x', {method:'POST'})` | ✅ allowed by CSP (failed only because nothing was listening) |
+| `new EventSource('http://localhost:47111/events')` | ✅ allowed by CSP |
+| `fetch('http://127.0.0.1:…')` | ❌ CSP violation (only the `localhost` hostname is listed) |
+| `fetch('https://example.com')` | ❌ CSP violation |
+| `RTCPeerConnection` + Google STUN, data channel | ✅ works and gathers ICE candidates (WebRTC isn't covered by CSP) |
+| `wss://signalling.construct.net` | Allowed by CSP. This is Scirra's Multiplayer signalling server. **Not to be used without Scirra's permission.** |
+
+**Chrome Local Network Access (LNA):** since Chrome 142 (Oct 2025), a public site making requests to `localhost` shows a **one-time permission prompt**, which the user must allow. The companion-app route therefore needs that prompt accepted once, and the companion has to answer CORS correctly. (Sources: developer.chrome.com/blog/local-network-access.)
+
+### Transport options ranked
+> 2026-11-18: superseded by **D20** (HANDOFF): the desktop app owns the socket and talks to the page over Tauri IPC. The ranking below is kept for history.
+1. **Chrome extension (recommended for v1).** A content script relays `window.postMessage` ↔ `chrome.runtime` port. An **offscreen document** or service worker holds the WebSocket to our relay server. Extension contexts aren't bound by the page's CSP. Works in Chrome, Edge, Brave, Opera and Arc. Precedent: the **"Refined C3"** Chrome extension (by Armaldio) already modifies the C3 editor.
+2. **Localhost companion app (fallback / v2).** A tiny desktop app (Node, Tauri or Go) listening on `http://localhost:<port>`. The page talks to it over `fetch` POST (up) and `EventSource` SSE (down). The app relays to the cloud over WebSocket. Needs the one-time LNA prompt. Also covers Firefox or Safari users, and could watch a saved project folder on disk.
+3. **WebRTC P2P (experimental).** Data channels work from the page. Signalling still needs a channel: our extension or companion, a manual copy-paste of offers, or Scirra's signalling server (needs permission). Good for LAN or low-cost use; not v1.
+
+---
+
+## 5. Event sheet internals ✅
+
+### DOM structure (r506.4)
+```
+ui-pane.eventSheetViewPane#eventSheetView<N>
+  ui-body.eventSheetView[eventsheetview-pane]        ← focus target for key/clipboard events
+    div.eventSheetRootView  (CSS vars: --conditions-column-size, …)
+      div.eventNumber > span.eventNumberTextSpan            "1"
+      div.conditionBlockWrap[evnestpadding] style="--nest-level: 0"
+        div.conditionExpandIconWrap
+          div.conditionBlock[selected]                       ← whole-event selection target
+            div.conditionNameCell > ui-icon + span.conditionObjectNameSpan   "System"
+            div.conditionDescCell[selected]                  ← single-condition selection target
+              <event-parameter data-index="0" class="eventExpressionParameter">0</event-parameter> …
+        div.conditionFiller[selected]
+      div.actionBlockWrap[actnest1]
+        div.actionBlock[selected] > div.addActionRow > span.addActionLink "Add action" + span.addOtherLink "Add..."
+```
+- Rows look like a **flat list** of siblings (number cell, condition wrap, action wrap). Nesting is the CSS var `--nest-level`.
+- Selection shows up as `selected=""` attributes, so a MutationObserver can track it.
+- 🧪 We still need to check whether long sheets are **virtualised** (only visible rows in the DOM). Spike S4. The guest licence caps a project at 25 events, so this needs a licensed account to test.
+
+### Add condition/action flow (DOM dialogs)
+| Step | Element | Readable data |
+|---|---|---|
+| 1. Pick object | `dialog#pickACObjectDialog` ("Add condition" / "Add action") | dialog title says whether it's a condition or an action; object list (`ui-iconviewitem`) |
+| 2. Pick ACE | `dialog#pickActionConditionDialog` ("Add 'System' condition") | highlighted ACE (`ui-iconviewitem.highlightedACE`), description |
+| 3. Parameters | `dialog#parametersDialog` ("Parameters for System: Is between angles") | parameter labels + live values in `div.expressionParameterControl` (contenteditable) |
+| Done/Cancel | dialog closes, row appears | row DOM changes |
+
+→ This is how we build **"Alex is adding a condition…"** and the **live preview** ("System ▸ Is between angles (0, 0, 45)"). The anchor row is whatever was selected or double-clicked when step 1 opened.
+
+### Clipboard pipeline ✅ (the key enabler)
+- **Copy format** (captured from a real copy):
+  ```json
+  {"is-c3-clipboard-data":true,"type":"events","items":[
+    {"eventType":"block",
+     "conditions":[{"id":"is-between-angles","objectClass":"System",
+                    "parameters":{"angle":"0","first-angle":"0","second-angle":"45"}}],
+     "actions":[]}]}
+  ```
+  Selecting a single condition gives `"type":"conditions","items":[{"id":"every-tick","objectClass":"System"}]`.
+- Construct uses the **native `copy`/`paste` events** with `clipboardData.setData('text/plain', json)`. It does **not** use `navigator.clipboard`.
+- **Synthetic paste works** ✅. We dispatched `new ClipboardEvent('paste', {clipboardData: dt})` on `.eventSheetView` with no user gesture, and it inserted a block event (`every-tick`) **and** a comment (`{"eventType":"comment","text":"…"}`). Construct called `preventDefault()`, so it handled the paste.
+- **Synthetic copy works** ✅ once something is selected. It fills our own `DataTransfer` and **never touches the OS clipboard**.
+- **Synthetic `Delete` keydown works** ✅. It removed the selected condition.
+- **Synthetic selection works** ✅. `pointerdown/mousedown/pointerup/mouseup/click` on `.conditionBlock` selects the whole event; on `.conditionDescCell` it selects that condition.
+- 🧪 Still to check: paste position rules (after the selected event? as a sub-event?), how to target "insert as sub-event", multi-select with ctrl, moving events, `Ctrl+A` select-all, groups/variables/functions/includes/scripts in JSON, and the **undo stack** (remote pastes become local undo entries; spike S5).
+- Keyboard shortcuts sent through real input arrive as trusted `keydown`, but the native copy *command* only runs on real OS input. Programmatic routes must use synthetic `ClipboardEvent`s, not keystrokes.
+
+---
+
+## 6. Layout view internals
+
+- ✅ One `canvas.layoutView.shared` inside `.layoutViewCanvasWrap` (WebGL). Nothing per-instance exists in the DOM.
+- ✅ Status bar DOM: `span.layoutViewStatusMouse` = `Mouse: (291, 234)` (layout coordinates); also `Active layer: Layer 0` and `Zoom: 100%`.
+- ✅ The properties bar (`#propertiesBar`, `ui-propertygrid`, `ui-proprow`, `ui-propname`, `ui-propvalue`) shows the selection: object type name, plugin, **UID**, position, size and so on.
+- ✅ `SDK.UI.ILayoutView` has `LayoutToClientDevice`, `GetZoomFactor` and `GetLayout`. We get an `ILayoutView` from (a) `IDrawParams` inside our own world plugin's `Draw`, or (b) the drag-drop import callback.
+- 🧪 **Layout↔screen transform for remote cursors** (spike S6). Two options:
+  - **A (no project footprint):** combine local `mousemove` client coordinates with the status bar's layout coordinates and the zoom to work out the view offset. Recompute on scroll/zoom. Remote cursors and boxes are DOM overlays.
+  - **B (exact):** put one tiny invisible instance of a world "CollabAnchor" plugin per layout. Its `Draw` gets the live `ILayoutView` every frame, and it can even draw cursors and selection boxes **inside** the WebGL canvas. Downside: it adds an instance to the user's project and may be culled when off-screen.
+- 🧪 Synthetic pointer events on the canvas (select or delete an instance programmatically). Our synthetic `dblclick` on the canvas did **nothing**, while real input worked. Construct probably listens for pointer events with capture or relies on trusted input. Spike S7.
+- 🧪 Layout clipboard format (`"type":"world-instances"`?). Not captured yet because placing an instance through automation was unreliable. Spike S7.
+
+---
+
+## 7. Other editor DOM (✅ observed)
+
+| Area | Selector(s) | Use |
+|---|---|---|
+| Project bar | `ui-pane#projectBar ui-tree ui-treeitem[role=treeitem]` with classes `project`, `layout`, `eventSheet`, `objectType`, `family`, `fileGroup`, `parentItem` | Presence dots, lock badges |
+| Asset browser | `ui-pane#assetBrowserBar` (virtualised: `--scroller-height`) | — |
+| Layers bar | `ui-pane#layersBar` | Optional layer presence |
+| Document tabs | `ui-tabbar ui-tab` (text = "Layout 1", "Event sheet 1"…) | Active-document detection, tab dots |
+| Main toolbar | `ui-toolbar`, `ui-toolbar-button` | Collaborator avatars strip |
+| Dialogs | native `<dialog>` with ids (`pickACObjectDialog`, `pickActionConditionDialog`, `parametersDialog`, `createNewObjectTypeDialog`) | Typing indicators, intercepting |
+| Context menus | `ui-menu > ui-menuitem > span.menu-item-text` | Structural automation (spike S8) |
+| Notifications | balloon at top-right ("Added 'BinaryData'") | Reuse the look for our toasts |
+| Image editor | custom elements `ui-animations-editor-*`, `ui-animation-editor-gutter` (seen in CSS) | Image-lock detection (spike S9) |
+
+---
+
+## 8. Theme compatibility
+
+- 📘 Theme addons are **pure CSS** stylesheets, loaded after `theme/default/main.css`.
+- ✅ ~760 CSS custom properties exist, but they're scattered and component-specific (`--window-caption-active-color`, `--default-layer-color`, `--gray0…32` only in the example browser…). There is **no** stable core palette like `--bg`/`--fg`.
+- **Strategy:**
+  1. Build our panels from Construct's own elements and classes (`ui-pane`, `ui-caption`, `ui-body`, `ui-tree`/`ui-treeitem`, `ui-toolbar-button`, `ui-menu`) so any theme that styles those styles us too.
+  2. At startup, and when stylesheets change (MutationObserver on `<head>`), **sample computed colours** from reference elements (pane background, caption text, border, selected tree item) into our own `--cc-*` variables.
+  3. Adjust each collaborator colour's lightness (OKLCH) for contrast against the sampled background.
+
+---
+
+## 9. Spikes still open (🧪)
+
+| ID | Question | Why it matters |
+|---|---|---|
+| S1 | Does a single-global plugin's `ITypeBase` constructor run on project open, giving a usable `IProject`? Is there an "on project closed" signal? | Boot sequence of the core |
+| S2 | Bundled addon: does opening a `.c3p` with our bundled addon auto-load it for a collaborator who never installed it? | Zero-install join |
+| S3 | Extension ↔ page bridge: MV3 content script `postMessage` round-trip latency; offscreen document WebSocket lifetime | Transport |
+| S4 | Is the event sheet DOM virtualised for long sheets? How do we scroll to and select an off-screen row? (needs licence) | Event sync on big projects |
+| S5 | Paste position rules (after / sub-event / into group), select-all, move; **undo-stack effects of remote pastes**; Ctrl+Z interception | Event sync correctness and UX |
+| S6 | Layout↔screen transform (option A vs B) | Remote cursors and selection boxes |
+| S7 | Programmatic select or delete of layout instances; layout clipboard JSON format; synthetic paste into the layout | Instance delete/create |
+| S8 | Programmatic add/rename/delete of layouts, sheets and object types via the project-bar context menus | Structural sync |
+| S9 | Detecting that the animations/image editor opened (which object type) and closed; can we cancel or close it for a locked type? | Image locks |
+| S10 | Do SDK setters (`SetXY` …) create undo entries? Do they redraw the layout immediately (`ILayoutView.Refresh`)? | Layout sync UX |
+| S11 | Capturing project saves: wrap the File System Access API (`showSaveFilePicker`, `FileSystemWritableFileStream.write`) to tee `.c3p` / folder JSON | Checkpoints and join without a companion app |
+| S12 | Opening a project programmatically for a joiner (synthetic file drop of a `.c3p`?) | One-click join |
+| S13 | Instance variables and behaviour properties via `Get/SetPropertyValue` IDs | Complete instance sync |
+| S14 | NW.js desktop build of C3: does an extension or companion work there? (likely companion only) | Platform coverage |
+
+---
+
+## 9b. Verified during implementation (2026-11-18, r506.4) ✅
+- **Editor-script guidance (official):** "Do not access the DOM in editor scripts … In future editor addons are likely to be sandboxed." → D8: DOM work lives in the extension; the addon only bridges the SDK.
+- **Event clipboard formats** that paste correctly: `block` (`conditions`, `actions`, `children`), `comment` (`text`), `group` (`title`, `description`, `disabled`, `isActiveOnStart`, `children`), `variable` (`name`, `type`, `initialValue`, `comment`, `isStatic`, `isConstant`). Copy/cut output of variables includes a `sid`.
+- **Event DOM is a real tree** (not flat): children live in `.eventChildrenWrap > .eventChildrenContainer`. Rows: `event-variable`, `event-comment`, `.eventNumber` + (`.conditionBlockWrap` + `.actionBlockWrap` | `event-group`), then an optional `.eventChildrenWrap`; `.addGroupEventRow` is UI only. Selecting a parent marks its children `[selected]` too.
+- **Paste placement:** a paste inserts **after the selected row, as a sibling**. With nothing selected (after `Escape`), it appends at the end of the sheet. Synthetic `cut` works. (S5 placement ✅; undo behaviour still open.)
+- **Hidden dialogs:** Construct keeps `<dialog open>` elements around after closing them (e.g. `newProjectDialog`, `progressDialog`). Visibility = size + display + visibility + **opacity**. In background tabs the dialog fade animations stall (at opacity 0 or 1).
+- **Account/tier:** `#userAccountName` ("Guest" or the user name) and `#userLicenseType` ("Free edition" for free). Paid-licence text unverified.
+- **Document tabs:** `ui-tabbar.main-tabs ui-tab[title="Layout: <name>\nProject: …"]` or `"Event sheet: <name>…"`; `[active]` on the active one.
+- **Layout pointer target:** `.layoutScrollContainer` (above the canvas). The status bar `.layoutViewStatusMouse` updates only on **real** input. **Synthetic `mousemove` on the layout view crashed Construct** ("Oops! Something went wrong", `TypeError … reading 'hEe'`). Never synthesise mouse input there.
+- **S6 option A works:** with two mouse samples (client px ↔ status-bar layout coords) the map `client = o + layout·s` puts remote cursors at the right place (checked at 94% zoom).
+- **Sandboxed browsers:** Claude's browser pane blocks all `editor.construct.net → localhost` requests (`ERR_BLOCKED_BY_CLIENT`), including fetch, img and dev addons. `window.open` there navigates the same tab. Workaround for testing: loopback mode (HANDOFF §6).
+- **eval:** the editor CSP forbids `eval`. Load code via `blob:` script URLs (allowed by `default-src … blob:`).
+- **Clicking a row's "Add action" link opens `#pickACObjectDialog` without selecting the row.** To know which event a dialog belongs to, remember the row the user pressed.
+- **Escape (keydown dispatched on the dialog element) closes Construct's Add condition/action dialog.**
+- **Our window-capture listeners run before Construct's handlers:** `preventDefault` + `stopImmediatePropagation` on trusted `pointerdown`/`mousedown`/`click`/`keydown` stops Construct from selecting or deleting event rows.
+- **Any uncaught error or unhandled promise rejection on the page opens Construct's crash dialog** ("Oops! Something went wrong… unhandled rejection"), even when it comes from extension code. Construct listens with `addEventListener` (`window.onerror`/`onunhandledrejection` are null), so a capture listener registered earlier (document_start) can stop ours.
+- **WebRTC works in the editor page** (not restricted by the CSP): two editor tabs connected over an `RTCDataChannel` with codes swapped by hand.
+- **`navigator.clipboard.writeText` rejects when the document isn't focused** (NotAllowedError).
+- **Built-in plugin property IDs are not discoverable:** `SDK.Plugins` is empty for built-ins, the properties bar (`ui-proprow`) carries only display names, and `IObjectInstance.GetPropertyValue(id)` is a thin wrapper over an internal lookup. 🧪 We guess IDs from labels (kebab-case).
+- **`IProject` can't be obtained without an addon:** its constructor type-checks an internal project object that isn't reachable from page script.
+- **Pasting an empty `items: []` throws** inside Construct (`Uncaught Error: array is empty` from `eventSheetView.js`). Never paste an empty list.
+- **Item type key is `eventType`** (e.g. `{"eventType":"comment","text":"…"}`), not `type`. A malformed paste makes Construct show a modal "The copied events cannot be pasted … (expected string)" error, so never paste unvalidated JSON.
+- **Project-bar tree shape:** `ui-tree > ui-treeitem` (project) then `ui-treeitem-children` containers that are **siblings** of their item, not descendants. Root folders ("Layouts", "Object types", "Families"…) are `ui-tree > ui-treeitem-children > ui-treeitem`. Folders have the class `parentItem`; an empty root folder (e.g. "Object types") doesn't. **Collapsed folders keep their items in the DOM** (hidden, `offsetParent === null`).
+- **New project items:** "Add layout" asks (`dialog#confirmMultipleDialog`) whether to add an event sheet too. The new item then sits in rename mode: its name shows "." while `input.tree-edit-text` is focused, and Enter commits the default name ("Layout 2").
+- **Synthetic `dblclick`** on a project-bar item's `.tree-item-name` opens that layout or sheet in a tab (follow mode relies on this). Synthetic `contextmenu` on a project-bar item opens its context menu (menu items: "Add layout", "Add subfolder", …).
+
+## 9c. Construct inside the desktop app (2026-11-18, r506.4, Windows WebView2 157) ✅
+- ✅ **The editor runs normally in a Tauri/WebView2 window** loading `https://editor.construct.net/` (start page, new project, event sheets, Preview). Service workers register as in Chrome.
+- ✅ **Tauri IPC works from the editor page despite its CSP**, once the origin is granted in a capability (`remote.urls`). Commands, events and `Channel` streams all worked.
+- ✅ **An initialization script runs before Construct's scripts**, so the crash guard (D19) wins: an error thrown from `cc://construct-collab/core.js` showed no crash dialog; a control error from other code opened `dialog#crashReportDialog` ("Oops! Something went wrong").
+- ✅ **Installing an addon by drop:** dispatching synthetic `dragenter`/`dragover`/`drop` with a `DataTransfer` holding a `File` named `*.c3addon` on `document.body` opens `dialog#addonConfirmInstallDialog` ("Install Construct 3 addon", name/version/author, [Install] [Cancel]). After Install: `dialog#okDialog` "Addon install finished. Restart Construct to start using any new addons." After a reload the plugin's editor scripts run (`SDK.Plugins.ConstructCollab_Bridge` exists). Also verified in Chrome (browser pane). The drop is ignored while another modal (e.g. `#welcomeTourDialog` on a fresh profile) is opening.
+- ✅ **Preview hangs on "Please wait, loading…" if the preview window can see `window.chrome.webview`** (WebView2's host bridge): Construct's runtime takes it to mean its own WebView2 desktop export and messages the host. Deleting `chrome.webview` in popup windows (it's a configurable own property) fixes it. The editor itself never references `chrome.webview` (searched its 103 scripts).
+- ✅ **Preview opens with `window.open`** and talks to its opener; popups must be real child webviews sharing the opener's WebView2 environment (Tauri `on_new_window` + `window_features`).
+- ✅ Blob downloads (`<a download>`) save to the user's Downloads folder; `showSaveFilePicker` / `showDirectoryPicker` exist (File System Access available for "save to folder").
+- ✅ Remote event ops and drift repair apply correctly in a **background (unfocused) editor window** (synthetic paste doesn't need document focus). A paste failed only while Construct still believed a dialog was open (a `#crashReportDialog` closed with `dialog.close()` instead of its button leaves the editor's input state broken: always close Construct dialogs with their own buttons).
+- 🧪 While the editor loads, `#userAccountName`/`#userLicenseType` can briefly read as a non-guest account before settling on "Guest" (a guest hello sent early was accepted as signed in). Never trust the first reading: re-check later (the core rejoins when it changes).
+- 🧪 macOS (WKWebView): untested. Watch for the runtime treating Tauri's `window.webkit.messageHandlers` like its own macOS export wrapper (same failure as above), synthetic `ClipboardEvent` with `clipboardData`, and File System Access (not in Safari: Construct falls back to downloads).
+
+## 10. Licensing and policy notes
+
+- ✅ A guest or free session caps projects at **25 events** (shown as "You have 24 events remaining…"). Real projects therefore need **each collaborator to hold a Construct 3 licence** that covers the project. State this clearly in the product.
+- Construct's own docs say real-time collaboration isn't supported "due to the extreme technical complexity". Our tool is an unofficial third-party add-on: say so in the UI and docs, and don't use Scirra infrastructure (e.g. the signalling server) without permission.
+- Editor internals (DOM, classes, dialog IDs) **can change in any release**. Construct ships stable releases roughly monthly and betas roughly weekly. Every DOM dependency goes through a single **selector registry** with startup self-tests, so a feature turns itself off cleanly instead of corrupting a project. See ARCHITECTURE §10.
+
+## 11. Prior art and references
+- Construct manual, "Collaborating on projects": Git/SVN, the JSON project-folder format, and setting **UID numbering → Random**.
+- **Refined C3** (Chrome Web Store, by Armaldio): a Chrome extension that tweaks the C3 editor. Proof that extension injection is viable and accepted by the community.
+- **skymen**: "Construct 3 Editor Tools" addon (custom tools inside the editor) and the blog post "Making a level editor, but as an external tool" (on DOM injection and its drawbacks).
+- Forum: "My new experiment is about how to create a chrome extension for Construct3 with Svelte".
+- Roblox Studio Team Create: the UX reference (coloured selection boxes, collaborator list, per-script editing indicators).
+- Official Addon SDK: https://github.com/Scirra/Construct-Addon-SDK, docs at https://www.construct.net/en/make-games/manuals/addon-sdk
+- Chrome Local Network Access: https://developer.chrome.com/blog/local-network-access

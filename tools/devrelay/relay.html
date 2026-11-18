@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Construct Collab dev relay</title>
+<body style="font:13px system-ui;background:#222;color:#ddd;padding:12px">
+<b>Construct Collab dev relay</b>
+<p id="s">Starting…</p>
+<p>Dev/testing only. Lets an editor tab that cannot reach localhost directly (sandboxed browsers) load the core and talk to the local host through this window. Keep this window open.</p>
+<script>
+// Protocol (editor <-> relay, via postMessage, editor origin only):
+//   relay -> editor: {ccRelay:'code', code} | {ccRelay:'open'} | {ccRelay:'msg', msg} | {ccRelay:'close', reason}
+//   editor -> relay: {ccRelay:'connect', url} | {ccRelay:'send', msg} | {ccRelay:'close'}
+const EDITOR = 'https://editor.construct.net';
+const s = document.getElementById('s');
+const opener = window.opener;
+let id = null, es = null, queue = [], flushing = false;
+const post = (m) => opener && opener.postMessage({ ...m, ccRelay: m.ccRelay }, EDITOR);
+async function flush() {
+  if (flushing || !id || !queue.length) return;
+  flushing = true;
+  const batch = queue.splice(0);
+  try { await fetch(`/bridge/${id}/send`, { method: 'POST', body: JSON.stringify(batch) }); } catch (e) { post({ ccRelay: 'close', reason: 'send failed' }); }
+  flushing = false;
+  if (queue.length) flush();
+}
+window.addEventListener('message', async (e) => {
+  if (e.origin !== EDITOR || !e.data || !e.data.ccRelay) return;
+  const d = e.data;
+  if (d.ccRelay === 'connect') {
+    const r = await fetch('/bridge/open', { method: 'POST' }); id = (await r.json()).id;
+    es = new EventSource(`/bridge/${id}/events`);
+    es.onopen = () => { post({ ccRelay: 'open' }); flush(); s.textContent = 'Connected (session ' + id + ')'; };
+    es.onmessage = (ev) => post({ ccRelay: 'msg', msg: JSON.parse(ev.data) });
+    es.onerror = () => { if (es.readyState === 2) post({ ccRelay: 'close', reason: 'relay lost connection' }); };
+  } else if (d.ccRelay === 'send') { queue.push(d.msg); flush(); }
+  else if (d.ccRelay === 'close') { es && es.close(); id = null; }
+});
+(async () => {
+  if (!opener) { s.textContent = 'Open this from the editor tab.'; return; }
+  const code = await (await fetch('/dev/main.js', { cache: 'no-store' })).text();
+  post({ ccRelay: 'code', code });
+  s.textContent = 'Core sent to editor (' + code.length + ' bytes).';
+})();
+</script>
+</body>

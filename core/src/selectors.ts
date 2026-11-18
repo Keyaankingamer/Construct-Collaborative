@@ -1,0 +1,94 @@
+// SELECTOR REGISTRY: the ONLY place that knows Construct's editor DOM.
+// Every entry notes the release it was verified on. When Construct changes its DOM,
+// fix it here and update docs/RESEARCH.md. Never put editor selectors anywhere else.
+
+export const VERIFIED_ON = "r506.4";
+
+export const SEL = {
+  // --- account / app chrome (r506.4) ---
+  accountName: "#userAccountName", // "Guest" or the user's name
+  licenseType: "#userLicenseType", // "Free edition", or a licence name
+  mainTabbar: "ui-tabbar.main-tabs",
+  mainTab: "ui-tabbar.main-tabs ui-tab", // title="Layout: X\nProject: …" | "Event sheet: X\n…"; [active]
+  userAccountWrap: "#userAccountWrap", // our collaborator strip is inserted before this
+  okDialog: "dialog#okDialog[open]", // generic message box, e.g. "Addon install finished. Restart Construct…" (r506.4)
+  openDialog: "dialog[open]", // any modal (welcome tour, sign-in prompts…) (r506.4)
+  addonInstallDialog: "dialog#addonConfirmInstallDialog[open]", // "Install Construct 3 addon" [Install] [Cancel] (r506.4)
+
+  // --- project bar (r506.4) ---
+  projectBar: "#projectBar",
+  treeItem: "ui-treeitem",
+  treeItemName: ".tree-item-name",
+  treeItemWrap: ".tree-item-wrap",
+  treeProject: "ui-treeitem.project",
+  treeLayout: "ui-treeitem.layout",
+  treeEventSheet: "ui-treeitem.eventSheet",
+  treeObjectType: "ui-treeitem.objectType",
+  tree: "ui-tree",
+  treeEditInput: "input.tree-edit-text", // inline rename box; focused while naming a new/renamed item (r506.4)
+  treeParentClass: "parentItem", // folders; collapsed folders keep their children in the DOM (verified r506.4)
+  // Project-bar item classes watched for structural changes (r506.4). Root folders ("Layouts",
+  // "Object types", "Families", …) are the direct children of the project item and are skipped.
+  treeStructKinds: ["layout", "eventSheet", "objectType", "family", "timeline", "flowchart"],
+
+  // --- preview (🧪 UNVERIFIED: the toolbar preview button; F5 is the documented shortcut) ---
+  previewControl: '[title^="Preview"], [aria-label^="Preview"], [title^="Debug"], [aria-label^="Debug"]',
+
+  // --- panes ---
+  paneCaptionText: ".pane-caption-text",
+  propertiesBar: "#propertiesBar",
+  propRow: "ui-proprow",
+  propName: "ui-propname",
+  propValue: "ui-propvalue",
+
+  // --- event sheet view (r506.4) ---
+  eventSheetPane: "ui-pane.eventSheetViewPane",
+  eventSheetBody: "ui-body.eventSheetView", // focus + clipboard/key event target
+  eventSheetRoot: ".eventSheetRootView",
+  evNumber: "eventNumber", // class names (used with classList)
+  evCondWrap: "conditionBlockWrap",
+  evActWrap: "actionBlockWrap",
+  evChildrenWrap: "eventChildrenWrap",
+  evChildrenContainer: ".eventChildrenContainer",
+  evCondBlock: ".conditionBlock", // whole-event selection target for blocks
+  evCondDesc: ".conditionDescCell",
+  evActionRow: ".actionBlock",
+  evAddRowClassPrefix: "add", // e.g. addGroupEventRow: UI rows, not events
+  evGroupTag: "event-group",
+  evCommentTag: "event-comment",
+  evVariableTag: "event-variable",
+
+  // --- add condition/action dialogs (r506.4) ---
+  dlgPickObject: "dialog#pickACObjectDialog", // "Add condition" / "Add action"
+  dlgPickAce: "dialog#pickActionConditionDialog", // "Add 'System' condition"
+  dlgParams: "dialog#parametersDialog", // "Parameters for System: Is between angles"
+  dlgCaption: "ui-dialog-caption",
+  paramControl: ".expressionParameterControl",
+
+  // --- layout view (r506.4) ---
+  layoutPane: "ui-pane.layoutViewPane",
+  layoutCanvasWrap: ".layoutViewCanvasWrap",
+  // The element that actually receives pointer events over the canvas (verified r506.4).
+  // NEVER dispatch synthetic mouse events here: Construct's layout view crashes ("Oops! Something went wrong").
+  layoutScroll: ".layoutScrollContainer",
+  layoutCanvas: "canvas.layoutView",
+  layoutStatusMouse: ".layoutViewStatusMouse", // "Mouse: (291, 234)"
+  layoutStatus: ".layoutViewStatus", // contains "Zoom: 100%"
+
+  // --- animations / image editor (🧪 UNVERIFIED: spike S9, confirm on a licensed editor) ---
+  imageEditorDialog: "dialog#animationsEditorDialog, dialog#imageEditorDialog, dialog[id*='nimation'], dialog[id*='mageEditor']",
+  imageEditorCaption: /(?:Edit image|Animations editor|Edit animations)\s*[:\-–]\s*(.+)$/i,
+} as const;
+
+/** Features declare probes; failed probes disable the feature (see ARCHITECTURE §10). */
+export interface Probe {
+  name: string;
+  check: () => boolean;
+}
+
+export const PROBES: Record<string, Probe[]> = {
+  presence: [
+    { name: "main tabbar", check: () => !!document.querySelector(SEL.mainTabbar) },
+    { name: "project bar", check: () => !!document.querySelector(SEL.projectBar) },
+  ],
+};

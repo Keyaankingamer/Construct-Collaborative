@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "editor",
+  "description": "The Construct editor window (remote page) running the collab core: its connection, the room it should be in, and status reports. Nothing else.",
+  "windows": ["editor"],
+  "remote": { "urls": ["https://editor.construct.net/*"] },
+  "local": false,
+  "permissions": [
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "allow-app-state", "allow-net-connect", "allow-net-send", "allow-net-close",
+    "allow-show-home", "allow-leave-room", "allow-editor-status"
+  ]
+}
