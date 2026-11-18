@@ -45,6 +45,21 @@ export const SEL = {
   // View → Bars → Instances Bar (r506.4): a floating ui-pane listing the active layout's instances as
   // tree items "Name - UID"; clicking one selects that instance (properties bar updates synchronously).
   instancesBar: "#instanceBar",
+  // Instance variables (r506.4): properties bar "Instance variables" link → this dialog: a ui-table
+  // whose rows (ui-table-row, not [filler]) have cells [columnname=name|type|initial-value|show|description]
+  // ("show" = an icon when ticked). Footer link "Add new instance variable"; right-click a row →
+  // menu Add instance variable / Edit / Delete. Close = ui-close-button.
+  ivarsDialog: "dialog#instanceVariablesDialog",
+  ivarsLink: "ui-proprow.instanceVariables.addEditLink a",
+  ivarsAdd: "a.tableFooterContent",
+  ivarRows: "ui-table .table-scroll-container ui-table-row:not([filler])",
+  dialogClose: "ui-close-button",
+  ivarEditDialog: "dialog#editInstanceVariableDialog",
+  ivarName: "#instVarNameInput",
+  ivarType: "#instVarTypeSelect", // number | string | boolean
+  ivarInitial: "#instVarInitialInput",
+  ivarDesc: "#instVarDescInput",
+  ivarShow: "#instVarShowInput",
   menuItem: "ui-menuitem",
   menuItemText: ".menu-item-text",
 

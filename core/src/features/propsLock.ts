@@ -6,7 +6,7 @@ import type { MemberState } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import type { UI } from "../ui/ui.js";
 import { SEL } from "../selectors.js";
-import { every, h, isShown } from "../dom.js";
+import { drivingEditor, every, h, isShown } from "../dom.js";
 import { health } from "../health.js";
 
 /** How long after the last interaction the lock is kept (typing pauses, menus opening). */
@@ -74,6 +74,7 @@ export class PropsLock {
   }
 
   private tick() {
+    if (drivingEditor.active) return; // our own replay of someone else's edit, not the user
     if (!this.client.live || !health.enabled("layout")) return this.release();
     const subject = propsSubject();
     const active =

@@ -149,7 +149,21 @@ export interface PropsSetOp {
   value: string | boolean;
 }
 
-export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp;
+/** An object type's instance variable definitions after someone edited them (full list, D31). */
+export interface IvarDef {
+  name: string;
+  type: string; // "Number" | "String" | "Boolean" (as the dialog shows it)
+  initial: string;
+  show: boolean;
+  description: string;
+}
+export interface IvarsOp {
+  k: "type.ivars";
+  objectType: string;
+  defs: IvarDef[];
+}
+
+export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp;
 
 export interface MemberState {
   sessionId: string;

@@ -160,3 +160,7 @@ export function every(ms: number, fn: () => unknown): ReturnType<typeof setInter
     }
   }, ms);
 }
+
+/** Set while Construct Collab itself drives the editor (replaying a collaborator's settings edit):
+ *  features that watch the user's activity (locks, typing) ignore what happens meanwhile. */
+export const drivingEditor = { active: false };
