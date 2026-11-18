@@ -16,17 +16,22 @@ import type { UI } from "../ui/ui.js";
 import type { EventSheetSync } from "./eventsheet.js";
 import type { LayoutSync } from "./layout.js";
 import { SEL } from "../selectors.js";
-import { getActiveDoc, openDoc } from "../editor.js";
+import { clickMenuPath, getActiveDoc, openDoc } from "../editor.js";
 import { log, quiet, sleep, synthClick, uuid } from "../dom.js";
 
-const ACK_TIMEOUT = 4000;
-const OWN_TIMEOUT = 3000;
+const ACK_TIMEOUT = 2500;
+const OWN_TIMEOUT = 2500;
 const APPLY_TIMEOUT = 6000;
+/** If no preview window opened this long after replaying, say so and let the next try through. */
+const PREVIEW_CHECK = 4000;
 
 export class PreviewSync {
   private busy = false;
   private replaying = false;
   private answered = new Set<string>();
+  /** after a sync, previews pass straight through for a moment (e.g. if the replay didn't start one) */
+  private bypassUntil = 0;
+  private lastWindowOpen = 0;
 
   constructor(
     private client: CollabClient,
@@ -35,6 +40,14 @@ export class PreviewSync {
     private layout: LayoutSync,
   ) {
     this.installIntercept();
+    // Construct opens previews with window.open: note when that happens (to detect a failed replay).
+    const open = window.open;
+    window.open = function (this: Window, ...args: Parameters<typeof window.open>) {
+      self.lastWindowOpen = performance.now();
+      return open.apply(this, args);
+    } as typeof window.open;
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this;
     // Answer other people's sync requests.
     client.on("presence", (sid, patch) => {
       const id = patch.syncReq;
@@ -46,7 +59,7 @@ export class PreviewSync {
 
   /** Is there anything to sync? (alone in the room with nothing queued → preview straight away) */
   private needed(): boolean {
-    if (!this.client.live) return false;
+    if (!this.client.live || performance.now() < this.bypassUntil) return false;
     return this.client.members.size > 0 || this.events.queuedSheets().length > 0 || this.layout.pendingLayouts().length > 0;
   }
 
@@ -95,23 +108,13 @@ export class PreviewSync {
   /** Click the held menu item again, reopening Menu → Project if syncing closed the menu. */
   private async replayMenu(item: Element, label: string) {
     if (item.isConnected && (item as HTMLElement).offsetParent !== null) return synthClick(item);
-    // Construct opens menus a moment after the click, so wait for each level to appear.
-    const visibleItem = (text: string) =>
-      [...document.querySelectorAll(SEL.menuItem)].find((i) => i.querySelector(SEL.menuItemText)?.textContent?.trim() === text && (i as HTMLElement).offsetParent !== null);
-    // Construct ignores clicks on a menu item that has only just appeared (verified r506.4: an
-    // immediate click did nothing, after ~300 ms it works), so settle before clicking.
-    const waitFor = async (text: string) => {
-      let el: Element | undefined;
-      if (await this.until(() => !!(el = visibleItem(text)), 1500)) await sleep(300);
-      return el;
-    };
-    const main = document.querySelector(SEL.mainMenuButton);
-    if (main && !visibleItem("Project")) synthClick(main);
-    const project = await waitFor("Project");
-    if (project) synthClick(project);
-    const again = await waitFor(label);
-    if (again) synthClick(again);
-    else this.ui.toast(`Everyone's changes are in. Choose ${label} again to start it.`, undefined, 8000);
+    // The menu closed while syncing (Construct removes closed menus). The toolbar dropdown's
+    // "Preview layout" is the toolbar button; the main menu's items are under Project.
+    const toolbar = /^preview layout$/i.test(label) ? document.querySelector(SEL.previewControl) : null;
+    if (toolbar) return synthClick(toolbar);
+    if (await clickMenuPath(["Project", label])) return;
+    this.bypassUntil = performance.now() + 20_000;
+    this.ui.toast(`Everyone's changes are in. Choose ${label} again to start it.`, undefined, 8000);
   }
 
   private async replay(fire: () => void | Promise<void>) {
@@ -136,16 +139,15 @@ export class PreviewSync {
       this.layout.flushLocal();
       if (!(await this.until(() => this.client.pendingEventOps === 0, OWN_TIMEOUT))) problems.push("your last change is still on its way");
       // 3. everyone else's
-      const others = [...this.client.members.values()];
+      // Only members whose app answers sync requests (older versions don't; don't wait for them).
+      const others = [...this.client.members.values()].filter((m) => m.client.caps.includes("presync"));
       if (others.length) {
         const id = uuid();
         this.client.setPresence({ syncReq: id }, true);
-        const ok = await this.until(() => [...this.client.members.values()].every((m) => m.presence.syncAck === id || !others.some((o) => o.sessionId === m.sessionId)), ACK_TIMEOUT);
+        const waiting = () => others.filter((o) => this.client.members.has(o.sessionId) && this.client.members.get(o.sessionId)!.presence.syncAck !== id);
+        const ok = await this.until(() => waiting().length === 0, ACK_TIMEOUT);
         this.client.setPresence({ syncReq: null });
-        if (!ok) {
-          const late = [...this.client.members.values()].filter((m) => m.presence.syncAck !== id).map((m) => m.user.name);
-          if (late.length) problems.push(`${late.join(", ")} didn't answer`);
-        }
+        if (!ok) problems.push(`${waiting().map((m) => m.user.name).join(", ")} didn't answer`);
       }
       // 4. apply what's waiting here
       const deadline = performance.now() + APPLY_TIMEOUT;
@@ -176,7 +178,15 @@ export class PreviewSync {
       if (problems.length) this.ui.toast(`Previewing, but not fully synced: ${problems.join("; ")}.`, "#FFC53D", 7000);
       this.busy = false;
     }
+    const before = this.lastWindowOpen;
     await startPreview();
+    // If Construct didn't open a preview, don't leave the user stuck: say so and let the next
+    // press go straight through (everything is synced by now anyway).
+    setTimeout(() => {
+      if (this.lastWindowOpen !== before) return;
+      this.bypassUntil = performance.now() + 20_000;
+      this.ui.toast("Everyone's changes are in, but the preview didn't start. Press F5 (or Preview) again.", "#FFC53D", 8000);
+    }, PREVIEW_CHECK);
   }
 
   /** Another collaborator is about to preview: push our unsent changes, then say we're done. */

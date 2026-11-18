@@ -30,6 +30,9 @@ export class AppTransport implements Transport {
   onopen = () => {};
   onmessage = (_m: ServerMsg) => {};
   onclose = (_r: string) => {};
+  /** project download progress / completion (project sharing) */
+  onprogress = (_received: number, _total: number) => {};
+  onproject = (_hash: string, _size: number) => {};
   private gen = 0;
 
   connect(url: string) {
@@ -45,6 +48,8 @@ export class AppTransport implements Transport {
             /* ignore malformed */
           }
         } else if (e.kind === "close") this.onclose(e.reason);
+        else if (e.kind === "progress") this.onprogress(e.received, e.total);
+        else if (e.kind === "project") this.onproject(e.hash, e.size);
       })
       .catch((err: unknown) => gen === this.gen && this.onclose(String((err as Error)?.message ?? err)));
   }

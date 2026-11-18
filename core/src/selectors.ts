@@ -14,6 +14,11 @@ export const SEL = {
   okDialog: "dialog#okDialog[open]", // generic message box, e.g. "Addon install finished. Restart Construct…" (r506.4)
   openDialog: "dialog[open]", // any modal (welcome tour, sign-in prompts…) (r506.4)
   addonInstallDialog: "dialog#addonConfirmInstallDialog[open]", // "Install Construct 3 addon" [Install] [Cancel] (r506.4)
+  inputDialog: "dialog#inputDialog[open]", // text prompt, e.g. "Download a copy: Enter the name of the file…" [OK] [Cancel] (r506.4)
+  confirmCheckDialog: "dialog#confirmCheckDialog[open]", // e.g. "Open second project" [Close previous project] [Open both projects] (r506.4)
+  progressDialog: "dialog#progressDialog[open]", // "Opening..." while a project loads (r506.4)
+  // Start page / empty editor: links that create or open a project (r506.4)
+  startPageProjectLinks: "a.createnew, a.openexamplebrowser",
 
   // --- project bar (r506.4) ---
   projectBar: "#projectBar",

@@ -2,10 +2,10 @@
 // accepts WebSocket connections on the chosen port and relays their frames to and from here.
 // The room is saved under the app's data folder, so stopping and restarting the host resumes it.
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { RoomCore, parseClientMsg, type Out, type RoomState } from "@cc/shared";
+import { RoomCore, parseClientMsg, type Out, type ProjectInfo, type RoomState } from "@cc/shared";
 import { roomSlug } from "./util.js";
 
-type HostEvent = { kind: "open"; id: string } | { kind: "msg"; id: string; data: string } | { kind: "close"; id: string };
+type HostEvent = { kind: "open"; id: string; local: boolean } | { kind: "msg"; id: string; data: string } | { kind: "close"; id: string };
 
 export interface HostOptions {
   name: string;
@@ -17,6 +17,10 @@ export interface HostOptions {
 export class Hub {
   private room: RoomCore | null = null;
   private conns = new Set<string>();
+  /** connections from this computer (the host's own editor): only they may share a project */
+  private local = new Set<string>();
+  /** the project the host has open and shared (project sharing, D23) */
+  private project: ProjectInfo | null = null;
   private ticker: ReturnType<typeof setInterval> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private savedChanges = -1;
@@ -68,6 +72,8 @@ export class Hub {
     if (this.room) this.saveNow();
     this.room = null;
     this.conns.clear();
+    this.local.clear();
+    this.project = null;
     await invoke("host_stop").catch(() => {});
     this.onChange();
   }
@@ -82,6 +88,7 @@ export class Hub {
     if (!room) return;
     if (e.kind === "open") {
       this.conns.add(e.id);
+      if (e.local) this.local.add(e.id);
       room.connect(e.id);
     } else if (e.kind === "msg") {
       if (!this.conns.has(e.id)) return;
@@ -91,14 +98,31 @@ export class Hub {
       } catch {
         return;
       }
+      const t = (raw as { t?: unknown })?.t;
+      if (t === "project.share") return this.onShare(e.id, raw as { info?: Partial<ProjectInfo> });
       const msg = parseClientMsg(raw);
       if (!msg) return this.send([e.id], { t: "notice", level: "warn", text: "Malformed message ignored" });
       this.dispatch(room.handle(e.id, msg, Date.now()));
     } else if (e.kind === "close") {
+      this.local.delete(e.id);
       if (!this.conns.delete(e.id)) return;
       this.dispatch(room.disconnect(e.id));
     }
     this.onChange();
+  }
+
+  /** The host's editor opened a project and handed the file to the app: tell everyone. */
+  private onShare(id: string, msg: { info?: Partial<ProjectInfo> }) {
+    const i = msg.info;
+    if (!this.room || !this.local.has(id)) return; // only the hosting computer shares projects
+    if (!i || typeof i.name !== "string" || typeof i.hash !== "string" || !/^[0-9a-f]{64}$/.test(i.hash) || typeof i.size !== "number") return;
+    this.project = { name: i.name.slice(0, 120), size: i.size, hash: i.hash, by: String(i.by ?? "The host").slice(0, 40), seq: this.room.currentHead, at: Date.now() };
+    this.send([...this.conns], { t: "project", info: this.project });
+    this.onChange();
+  }
+
+  get sharedProject() {
+    return this.project;
   }
 
   private send(ids: string[], msg: unknown) {
@@ -112,6 +136,8 @@ export class Hub {
       const t = o.target;
       const ids = "to" in t ? (this.conns.has(t.to) ? [t.to] : []) : [...this.conns].filter((c) => !("except" in t) || c !== t.except);
       this.send(ids, o.msg);
+      // late joiners learn which project the host has open
+      if (o.msg.t === "welcome" && "to" in t && this.project) this.send([t.to], { t: "project", info: this.project });
       if (o.msg.t === "reject" && "to" in t) {
         const id = t.to;
         setTimeout(() => invoke("host_drop", { id }).catch(() => {}), 50);

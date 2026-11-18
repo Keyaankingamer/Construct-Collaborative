@@ -22,7 +22,12 @@ export interface AppState {
   allowGuests: boolean;
   version: string;
 }
-export type NetEvent = { kind: "open" } | { kind: "msg"; data: string } | { kind: "close"; reason: string };
+export type NetEvent =
+  | { kind: "open" }
+  | { kind: "msg"; data: string }
+  | { kind: "close"; reason: string }
+  | { kind: "progress"; received: number; total: number }
+  | { kind: "project"; hash: string; size: number };
 /** What the editor tells the home window (shown on its status card). */
 export interface EditorStatus {
   signedIn: boolean;
@@ -30,6 +35,10 @@ export interface EditorStatus {
   addon: "installed" | "missing" | "in-project";
   project: string | null;
   connection: string;
+  /** Colour the room gave us (may differ from the profile's if that was taken). */
+  color: string | null;
+  /** Colours other members use, so the home window can mark them taken. */
+  taken: { color: string; name: string }[];
 }
 
 export function inApp(): boolean {
@@ -48,6 +57,10 @@ const api = {
   showHome: () => invoke<void>("show_home"),
   leaveRoom: () => invoke<void>("set_room", { room: null }),
   reportStatus: (status: EditorStatus) => invoke<void>("editor_status", { status }),
+  /** Host: hand one base64 chunk of the project file to the app (index 0 starts, last finishes). */
+  projectPut: (hash: string, index: number, last: boolean, data: string) => invoke<void>("project_put", { hash, index, last, data }),
+  /** Client: one base64 chunk (1 MiB) of a downloaded project; null past the end. */
+  projectTake: (hash: string, index: number) => invoke<string | null>("project_take", { hash, index }),
   onRoom: (cb: (room: RoomTarget | null) => void) => listen<RoomTarget | null>("cc://room", (e) => cb(e.payload)),
   onProfile: (cb: (p: Profile) => void) => listen<Profile>("cc://profile", (e) => cb(e.payload)),
 };

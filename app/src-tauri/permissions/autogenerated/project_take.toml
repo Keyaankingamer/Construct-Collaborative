@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-take"
+description = "Enables the project_take command without any pre-configured scope."
+commands.allow = ["project_take"]
+
+[[permission]]
+identifier = "deny-project-take"
+description = "Denies the project_take command without any pre-configured scope."
+commands.deny = ["project_take"]

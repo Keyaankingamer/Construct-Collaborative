@@ -75,6 +75,12 @@ export const CSS = /* css */ `
 .cc-cursor.idle { opacity: .25; }
 .cc-selbox { position: absolute; border: 2px solid var(--c); border-radius: 2px; transform-origin: 0 0; }
 .cc-selbox .cc-seltag { left: -2px; top: -18px; border-radius: 3px 3px 3px 0; }
+.cc-card { position: fixed; left: 50%; top: 72px; transform: translateX(-50%); width: min(440px, calc(100vw - 32px)); background: var(--cc-bg, #2b2b2b); color: var(--cc-fg, #eee); border: 1px solid var(--cc-border, #444); border-radius: 8px; box-shadow: 0 12px 40px rgba(0,0,0,.45); padding: 14px 16px; pointer-events: auto; z-index: 2147483002; font: 13px/1.45 system-ui, sans-serif; }
+.cc-card h4 { margin: 0 0 8px; font-size: 14px; }
+.cc-card-body { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.cc-warn { color: #FFC53D; font-size: 12px; }
+.cc-progress { height: 8px; border-radius: 4px; background: rgba(127,127,127,.25); overflow: hidden; }
+.cc-progress-fill { height: 100%; width: 0; background: #0090FF; transition: width .2s; }
 .cc-marquee { position: absolute; border: 1px dashed var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
 .cc-delmark { position: absolute; border: 2px dashed #E5484D; background: repeating-linear-gradient(135deg, rgba(229,72,77,.18) 0 6px, transparent 6px 12px); border-radius: 2px; }
 .cc-delmark .cc-seltag { left: -2px; top: -18px; --c: #E5484D; --tc: #fff; border-radius: 3px 3px 3px 0; }

@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.1.0";
+export const CORE_VERSION = "0.2.0";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -147,7 +147,24 @@ export type ClientMsg =
   | { t: "lock.release"; key: string }
   | { t: "blob.put"; hash: string; mime: string; data: string }
   | { t: "blob.get"; hash: string }
-  | { t: "ping"; ts: number };
+  | { t: "ping"; ts: number }
+  /** App host only (handled by the app's hub, not RoomCore): the host opened/shared a project. */
+  | { t: "project.share"; info: { name: string; size: number; hash: string; by: string } }
+  /** Handled by the host app's socket server: stream the shared project file (binary frames). */
+  | { t: "project.get"; hash: string };
+
+/** The project the room's host has open (project sharing, D23). */
+export interface ProjectInfo {
+  name: string;
+  size: number;
+  /** SHA-256 of the .c3p, hex */
+  hash: string;
+  /** name of the person who shared it */
+  by: string;
+  /** room head when it was captured: changes after this are replayed to whoever opens it */
+  seq: number;
+  at: number;
+}
 
 // ---------- server → client ----------
 export type RejectReason =
@@ -181,7 +198,9 @@ export type ServerMsg =
   | { t: "blob.missing"; hash: string }
   | { t: "resync"; reason: string }
   | { t: "notice"; level: "info" | "warn" | "error"; text: string }
-  | { t: "pong"; ts: number };
+  | { t: "pong"; ts: number }
+  | { t: "project"; info: ProjectInfo | null }
+  | { t: "project.missing"; hash: string | null };
 
 export function isEventOp(op: Op): op is EventOp {
   return op.k.startsWith("ev.");

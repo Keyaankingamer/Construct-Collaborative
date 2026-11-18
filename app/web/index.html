@@ -40,6 +40,7 @@ button:disabled { opacity: .5; cursor: default; }
 .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
 .swatch { width: 20px; height: 20px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
 .swatch[aria-checked="true"] { border-color: var(--fg); }
+.swatch.taken { opacity: .35; background-image: linear-gradient(135deg, transparent 45%, var(--bg) 45% 55%, transparent 55%); }
 .tabs { display: flex; background: var(--input); border: 1px solid var(--line); border-radius: 6px; padding: 2px; }
 .tabs button { flex: 1; border: 0; background: transparent; color: var(--muted); }
 .tabs button[aria-selected="true"] { background: var(--panel-2); color: var(--fg); font-weight: 600; }
@@ -84,6 +85,7 @@ footer { margin-top: auto; color: var(--muted); font-size: 11px; text-align: cen
       </label>
     </div>
     <div class="swatches" id="swatches" role="radiogroup" aria-label="Your colour"></div>
+    <div class="hint" id="color-note" hidden></div>
   </section>
 
   <section class="card">

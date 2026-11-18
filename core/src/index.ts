@@ -8,6 +8,7 @@ import { app, inApp, type AppState, type RoomTarget } from "./app.js";
 import { addonInstallFinished, addonState, promptAddonInstall } from "./addon.js";
 import { getActiveDoc, getDocTabs, getEdition, getRelease, installFocusTracking, openDoc } from "./editor.js";
 import { PreviewSync } from "./features/previewSync.js";
+import { ProjectShare } from "./features/projectShare.js";
 import { SEL, PROBES, VERIFIED_ON } from "./selectors.js";
 import { UI } from "./ui/ui.js";
 import { EventSheetSync } from "./features/eventsheet.js";
@@ -84,7 +85,8 @@ async function main() {
     ? { userId: state.profile?.userId ?? uuid(), name: state.profile?.name ?? "Collaborator", color: state.profile?.color, serverUrl: "", autoConnect: false }
     : devSettings();
 
-  const caps = () => health.caps(["presence", "events", ...(getSdk() ? (["layout", "images"] as const) : [])]);
+  // "presync": answers sync-before-preview requests (others only wait for members who do)
+  const caps = () => [...health.caps(["presence", "events", ...(getSdk() ? (["layout", "images"] as const) : [])]), "presync"];
   const client = new CollabClient(transport, settings, { edition: getEdition, release: getRelease, caps });
   let room: RoomTarget | null = null;
   let joinGen = 0;
@@ -245,6 +247,8 @@ async function main() {
         addon: addonState(),
         project: document.querySelector(`${SEL.treeProject} > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim() ?? null,
         connection: client.status === "live" ? `live:${client.members.size + 1}` : client.status,
+        color: client.live ? client.color : null,
+        taken: client.live ? [...client.members.values()].map((m) => ({ color: m.user.color, name: m.user.name })) : [],
       };
       const k = JSON.stringify(status);
       if (k === lastReport) return;
@@ -255,6 +259,7 @@ async function main() {
 
   // ---- Preview: sync everything with everyone first (previewSync.ts) ----
   new PreviewSync(client, ui, events, layout);
+  if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout);
 
   // ---- document presence (active doc + open tabs) ----
   let lastDocKey = "";
@@ -301,7 +306,19 @@ async function main() {
   // ---- connection lifecycle ----
   client.on("status", (s, text) => {
     if (s === "rejected") ui.banner("reject", `Construct Collab: ${text}`, "#E5484D", { label: "OK", run: () => ui.banner("reject", null) });
-    if (s === "live") ui.banner("reject", null);
+    if (s === "live") {
+      ui.banner("reject", null);
+      // Colours are unique per room: if ours was taken we got another one. Say so.
+      const want = client.settings.color?.toUpperCase();
+      if (want && client.color.toUpperCase() !== want) {
+        const owner = [...client.members.values()].find((m) => m.user.color.toUpperCase() === want);
+        ui.toast(
+          `${owner ? `${owner.user.name} is already using that colour` : "Your colour is taken"}, so you're this colour in this room. Pick a free one in the Collab window.`,
+          client.color,
+          8000,
+        );
+      }
+    }
   });
   client.on("resync", (reason) =>
     ui.banner("resync", `${reason}. Open event sheets repair themselves from the host's copy; if layouts or images look different, reload the project from the latest shared save.`, "#FFC53D", { label: "Dismiss", run: () => ui.banner("resync", null) }),

@@ -44,8 +44,20 @@ struct Host {
     accept: JoinHandle<()>,
 }
 
+/// The host's current project file (.c3p), served to collaborators on request (project sharing).
+#[derive(Clone)]
+struct SharedProject {
+    hash: String,
+    bytes: Arc<Vec<u8>>,
+}
+
 #[derive(Default)]
 struct AppState {
+    shared_project: Arc<Mutex<Option<SharedProject>>>,
+    /// host side: chunks of a project being handed over by the editor (hash, bytes so far)
+    upload: Mutex<Option<(String, Vec<u8>)>>,
+    /// client side: projects downloaded from the host, waiting to be opened (hash -> bytes)
+    received: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     config: Mutex<Value>,
     room: Mutex<Value>,
     editor_status: Mutex<Value>,
@@ -214,6 +226,28 @@ enum NetEvent {
     Open,
     Msg { data: String },
     Close { reason: String },
+    /// project download from the host in progress
+    Progress { received: u64, total: u64 },
+    /// project download finished; fetch it with project_take
+    Project { hash: String, size: u64 },
+}
+
+/// The "t" field of a project-sharing message ("project.begin", …), cheaply: only frames that
+/// mention "project." are parsed (key order isn't fixed: serde_json writes keys sorted).
+fn msg_type(t: &str) -> Option<&'static str> {
+    if !t.contains("\"project.") {
+        return None;
+    }
+    match json_str(t, "t")?.as_str() {
+        "project.begin" => Some("project.begin"),
+        "project.end" => Some("project.end"),
+        "project.get" => Some("project.get"),
+        _ => None,
+    }
+}
+
+fn json_str(t: &str, key: &str) -> Option<String> {
+    serde_json::from_str::<Value>(t).ok()?.get(key)?.as_str().map(String::from)
 }
 
 fn stop_client(state: &AppState, label: &str) {
@@ -229,6 +263,7 @@ fn stop_client(state: &AppState, label: &str) {
 
 #[tauri::command]
 fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String, on_event: Channel<NetEvent>) -> Result<(), String> {
+    let received = state.received.clone();
     let label = window.label().to_string();
     stop_client(&state, &label);
     if !(url.starts_with("ws://") || url.starts_with("wss://")) {
@@ -253,9 +288,37 @@ fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String
         let (mut write, mut read) = ws.split();
         let mut ping = tokio::time::interval(Duration::from_secs(20));
         ping.tick().await;
+        // project download: (hash, total, bytes so far, bytes at last progress report)
+        let mut incoming_project: Option<(String, u64, Vec<u8>, usize)> = None;
         let reason = loop {
             tokio::select! {
                 incoming = read.next() => match incoming {
+                    Some(Ok(Message::Text(t))) if msg_type(&t) == Some("project.begin") => {
+                        let total = serde_json::from_str::<Value>(&t).ok().and_then(|v| v.get("size")?.as_u64()).unwrap_or(0);
+                        if let Some(hash) = json_str(&t, "hash") {
+                            incoming_project = Some((hash, total, Vec::with_capacity(total as usize), 0));
+                            let _ = ch.send(NetEvent::Progress { received: 0, total });
+                        }
+                    }
+                    Some(Ok(Message::Text(t))) if msg_type(&t) == Some("project.end") => {
+                        if let Some((hash, _, bytes, _)) = incoming_project.take() {
+                            let size = bytes.len() as u64;
+                            let mut r = received.lock().unwrap();
+                            r.clear(); // keep only the latest download
+                            r.insert(hash.clone(), bytes);
+                            drop(r);
+                            let _ = ch.send(NetEvent::Project { hash, size });
+                        }
+                    }
+                    Some(Ok(Message::Binary(b))) => {
+                        if let Some((_, total, bytes, last)) = incoming_project.as_mut() {
+                            bytes.extend_from_slice(&b);
+                            if bytes.len() - *last >= 256 * 1024 || bytes.len() as u64 >= *total {
+                                *last = bytes.len();
+                                let _ = ch.send(NetEvent::Progress { received: bytes.len() as u64, total: *total });
+                            }
+                        }
+                    }
                     Some(Ok(Message::Text(t))) => { let _ = ch.send(NetEvent::Msg { data: t.to_string() }); }
                     Some(Ok(Message::Close(f))) => break f.map(|f| f.reason.to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "Disconnected".into()),
                     Some(Ok(_)) => {}
@@ -302,7 +365,7 @@ fn net_close(window: WebviewWindow, state: tauri::State<AppState>) {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum HostEvent {
-    Open { id: String },
+    Open { id: String, local: bool },
     Msg { id: String, data: String },
     Close { id: String },
 }
@@ -325,24 +388,37 @@ async fn host_start(state: tauri::State<'_, AppState>, port: u16, on_event: Chan
     let conns: Arc<Mutex<HashMap<String, UnboundedSender<Message>>>> = Arc::default();
     let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
     let (c2, t2) = (conns.clone(), tasks.clone());
+    let shared = state.shared_project.clone();
     let accept = tauri::async_runtime::spawn(async move {
         loop {
-            let Ok((stream, _addr)) = listener.accept().await else { continue };
+            let Ok((stream, addr)) = listener.accept().await else { continue };
             let _ = stream.set_nodelay(true);
+            let local = addr.ip().is_loopback();
             let ch = on_event.clone();
             let conns = c2.clone();
+            let shared = shared.clone();
             let task = tauri::async_runtime::spawn(async move {
                 let Ok(Ok(ws)) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async(stream)).await else { return };
                 let id = format!("c{}", CONN_COUNTER.fetch_add(1, Ordering::Relaxed));
                 let (tx, mut rx) = unbounded_channel::<Message>();
                 conns.lock().unwrap().insert(id.clone(), tx);
-                let _ = ch.send(HostEvent::Open { id: id.clone() });
+                let _ = ch.send(HostEvent::Open { id: id.clone(), local });
                 let (mut write, mut read) = ws.split();
                 let mut ping = tokio::time::interval(Duration::from_secs(20));
                 ping.tick().await;
                 loop {
                     tokio::select! {
                         incoming = read.next() => match incoming {
+                            // Project download: served here, straight from memory (not via the room).
+                            Some(Ok(Message::Text(t))) if msg_type(&t) == Some("project.get") => {
+                                let want = json_str(&t, "hash");
+                                let have = shared.lock().unwrap().clone();
+                                let ok = match (&want, have) {
+                                    (Some(h), Some(p)) if *h == p.hash => send_project(&mut write, &p).await.is_ok(),
+                                    _ => write.send(Message::text(json!({ "t": "project.missing", "hash": want }).to_string())).await.is_ok(),
+                                };
+                                if !ok { break; }
+                            }
                             Some(Ok(Message::Text(t))) => { let _ = ch.send(HostEvent::Msg { id: id.clone(), data: t.to_string() }); }
                             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                             Some(Ok(_)) => {}
@@ -416,6 +492,61 @@ fn host_stop(state: tauri::State<AppState>) {
 #[tauri::command]
 fn host_port(state: tauri::State<AppState>) -> Option<u16> {
     state.host.lock().unwrap().as_ref().map(|h| h.port)
+}
+
+// ------------------------------------------------------------------------------------------
+// Project sharing: the host's editor hands its .c3p here (base64 chunks, which work over the
+// editor page's IPC fallback); collaborators download it over their room connection.
+// ------------------------------------------------------------------------------------------
+
+const PROJECT_CHUNK: usize = 256 * 1024;
+
+async fn send_project<S>(w: &mut S, p: &SharedProject) -> Result<(), S::Error>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    w.send(Message::text(json!({ "t": "project.begin", "hash": p.hash, "size": p.bytes.len() }).to_string())).await?;
+    for chunk in p.bytes.chunks(PROJECT_CHUNK) {
+        w.send(Message::Binary(chunk.to_vec().into())).await?;
+    }
+    w.send(Message::text(json!({ "t": "project.end", "hash": p.hash }).to_string())).await
+}
+
+/// Host's editor: one base64 chunk of the project (index 0 starts a new upload; `last` finishes it).
+#[tauri::command]
+fn project_put(state: tauri::State<AppState>, hash: String, index: u32, last: bool, data: String) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    let mut up = state.upload.lock().unwrap();
+    if index == 0 {
+        *up = Some((hash.clone(), Vec::new()));
+    }
+    let Some((h, buf)) = up.as_mut() else { return Err("upload not started".into()) };
+    if *h != hash {
+        return Err("upload interrupted".into());
+    }
+    buf.extend_from_slice(&bytes);
+    if last {
+        let (hash, bytes) = up.take().unwrap();
+        *state.shared_project.lock().unwrap() = Some(SharedProject { hash, bytes: Arc::new(bytes) });
+    }
+    Ok(())
+}
+
+/// Client's editor: one base64 chunk (1 MiB) of a downloaded project; None when past the end.
+#[tauri::command]
+fn project_take(state: tauri::State<AppState>, hash: String, index: u32) -> Option<String> {
+    use base64::Engine;
+    const CHUNK: usize = 1024 * 1024;
+    let mut r = state.received.lock().unwrap();
+    let bytes = r.get(&hash)?;
+    let start = index as usize * CHUNK;
+    if start >= bytes.len() {
+        r.remove(&hash);
+        return None;
+    }
+    let end = (start + CHUNK).min(bytes.len());
+    Some(base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]))
 }
 
 // ------------------------------------------------------------------------------------------
@@ -544,7 +675,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config, set_config, app_state, set_room, leave_room, get_room, editor_status, get_editor_status,
             show_home, open_editor, net_connect, net_send, net_close, host_start, host_send, host_drop, host_stop,
-            host_port, room_load, room_save, room_forget, local_addresses
+            host_port, room_load, room_save, room_forget, local_addresses, project_put, project_take
         ])
         .setup(|app| {
             let handle = app.handle().clone();

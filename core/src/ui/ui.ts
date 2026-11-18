@@ -282,7 +282,6 @@ export class UI {
         byDoc.set(k, list);
       };
       if (p.doc) add(p.doc.kind, p.doc.name, true);
-      for (const d of p.openDocs ?? []) add(d.kind, d.name, false);
     }
     const makeDots = (list: Entry[]) => {
       const box = h("span", { className: "cc-dots" });

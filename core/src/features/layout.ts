@@ -470,6 +470,15 @@ export class LayoutSync {
 
   private pendingCreates: { op: Extract<InstanceOp, { k: "inst.create" }>; who: string }[] = [];
 
+  /** A different project was opened (project sharing): forget instance ids and pending creates. */
+  resetProject() {
+    this.tracker = new InstanceTracker(`${this.client.settings.userId.replace(/[^\w-]/g, "").slice(0, 12)}.${uuid().slice(0, 6)}`);
+    this.pendingCreates = [];
+    this.layouts.clear();
+    this.raw.clear();
+    this.ui.banner("inst-pending", null);
+  }
+
   /** Send local layout changes now instead of at the next poll (sync-before-preview). */
   flushLocal() {
     this.lastPoll = 0;

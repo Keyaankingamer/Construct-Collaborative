@@ -757,6 +757,14 @@ export class EventSheetSync {
     for (const name of this.sheets.keys()) this.onMutation(name);
   }
 
+  /** A different project was opened (project sharing): forget queued changes and tracked sheets. */
+  resetProject() {
+    for (const [sheet] of this.queue) this.ui.banner(`q:${sheet}`, null);
+    this.queue.clear();
+    for (const st of this.sheets.values()) st.observer.disconnect();
+    this.sheets.clear();
+  }
+
   /** Sheets with collaborator changes that haven't been applied here yet. */
   queuedSheets(): { sheet: string; count: number }[] {
     return [...this.queue].filter(([, q]) => q.length).map(([sheet, q]) => ({ sheet, count: q.length }));

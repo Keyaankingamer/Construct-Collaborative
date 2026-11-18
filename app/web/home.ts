@@ -29,6 +29,8 @@ interface EditorStatus {
   addon?: "missing" | "installed" | "in-project";
   project?: string | null;
   connection?: string;
+  color?: string | null;
+  taken?: { color: string; name: string }[];
 }
 interface Addr {
   ip: string;
@@ -67,17 +69,27 @@ function profileOk(): boolean {
 function renderProfile() {
   const p = cfg.profile!;
   const av = $("avatar");
+  // In a room, show the colour the room actually gave us.
+  const shown = status.color ?? p.color ?? PALETTE[0];
   av.textContent = p.name ? initials(p.name) : "?";
-  av.style.background = p.color ?? PALETTE[0];
-  av.style.color = textOn(p.color ?? PALETTE[0]);
+  av.style.background = shown;
+  av.style.color = textOn(shown);
+  const note = $("color-note");
+  const want = p.color?.toUpperCase();
+  const clash = status.color && want && status.color.toUpperCase() !== want ? (status.taken ?? []).find((t) => t.color.toUpperCase() === want) : undefined;
+  note.hidden = !status.color || !want || status.color.toUpperCase() === want;
+  note.textContent = clash ? `${clash.name} already has that colour in this room, so you're shown in this one. Pick a free colour.` : "Your colour was taken in this room, so you got another. Pick a free colour.";
   const sw = $("swatches");
   sw.replaceChildren();
+  const takenBy = new Map((status.taken ?? []).map((t) => [t.color.toUpperCase(), t.name]));
   for (const c of PALETTE) {
     const s = document.createElement("span");
     s.className = "swatch";
     s.setAttribute("role", "radio");
     s.setAttribute("aria-checked", String(c === p.color));
-    s.title = c;
+    const who = takenBy.get(c.toUpperCase());
+    if (who) s.classList.add("taken");
+    s.title = who ? `Taken by ${who} in this room` : c;
     s.style.background = c;
     s.onclick = () => {
       p.color = c;
@@ -311,6 +323,7 @@ async function boot() {
   await listen<EditorStatus>("cc://editor-status", (e) => {
     status = e.payload ?? {};
     renderStatus();
+    renderProfile();
   });
   await listen<Room | null>("cc://room", (e) => {
     room = e.payload;

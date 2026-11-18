@@ -8,6 +8,6 @@
   "permissions": [
     "core:event:allow-listen", "core:event:allow-unlisten",
     "allow-app-state", "allow-net-connect", "allow-net-send", "allow-net-close",
-    "allow-show-home", "allow-leave-room", "allow-editor-status"
+    "allow-show-home", "allow-leave-room", "allow-editor-status", "allow-project-put", "allow-project-take"
   ]
 }

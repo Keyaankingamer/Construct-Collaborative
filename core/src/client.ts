@@ -11,6 +11,8 @@ import {
   type Op,
   type Presence,
   type ServerMsg,
+  type ClientMsg,
+  type ProjectInfo,
 } from "@cc/shared";
 import type { Settings, Transport } from "./transport.js";
 import { log, uuid } from "./dom.js";
@@ -18,6 +20,8 @@ import { log, uuid } from "./dom.js";
 export type Status = "offline" | "connecting" | "live" | "rejected" | "error";
 
 type Events = {
+  project: [ProjectInfo | null];
+  "project.missing": [string | null];
   status: [Status, string?];
   members: [];
   presence: [string, Presence];
@@ -93,6 +97,21 @@ export class CollabClient {
   /** Local event ops not yet acknowledged by the server. */
   get pendingEventOps(): number {
     return (this.outstanding?.ops.length ?? 0) + this.buffer.length;
+  }
+
+  /** The project the room's host has open (null = none shared). */
+  project: ProjectInfo | null = null;
+
+  /** Send a message that isn't an op or presence (project sharing). */
+  send(msg: ClientMsg) {
+    if (this.live) this.transport.send(msg);
+  }
+
+  /** Reconnect asking the room to replay every change after `seq` (after opening a shared project). */
+  rejoinFrom(seq: number) {
+    this.disconnect();
+    this.head = seq;
+    this.connect();
   }
 
   connect() {
@@ -233,6 +252,13 @@ export class CollabClient {
       }
       case "resync":
         this.emit("resync", m.reason);
+        break;
+      case "project":
+        this.project = m.info;
+        this.emit("project", m.info);
+        break;
+      case "project.missing":
+        this.emit("project.missing", m.hash);
         break;
       case "notice":
         this.emit("notice", m.level, m.text);

@@ -1,7 +1,7 @@
 // Reads general editor state: account tier, release, project, open documents.
 import type { C3Edition, DocRef } from "@cc/shared";
 import { SEL } from "./selectors.js";
-import { synthClick } from "./dom.js";
+import { sleep, synthClick } from "./dom.js";
 
 export function getEdition(): C3Edition {
   const name = document.querySelector(SEL.accountName)?.textContent?.trim() ?? "";
@@ -19,8 +19,25 @@ export function getRelease(): string {
   return m ? `r${m[1]}${m[2] ? "." + m[2] : ""}` : "unknown";
 }
 
+/** The open project's name. Tab tooltips say "Project: <name>"; the project tree adds suffixes
+ *  like " - (no location)" for projects opened from a dropped file (verified r506.4). */
 export function getProjectName(): string | null {
-  return document.querySelector(`${SEL.treeProject} ${SEL.treeItemName}`)?.textContent?.trim() || null;
+  const tabs = [...document.querySelectorAll(SEL.mainTab)];
+  const tab = tabs.find((t) => t.hasAttribute("active") && /^Project: /m.test(t.getAttribute("title") ?? "")) ?? tabs.find((t) => /^Project: /m.test(t.getAttribute("title") ?? ""));
+  const fromTab = /^Project: (.+)$/m.exec(tab?.getAttribute("title") ?? "")?.[1]?.trim();
+  if (fromTab) return fromTab;
+  const tree = document.querySelector(`${SEL.treeProject} ${SEL.treeItemName}`)?.textContent?.trim();
+  return tree ? tree.replace(/ - \([^)]*\)$/, "") : null;
+}
+
+/** "Project file:" of every open document tab (one per open project, usually just one). */
+export function getProjectFiles(): string[] {
+  const out = new Set<string>();
+  for (const t of document.querySelectorAll(SEL.mainTab)) {
+    const f = /^Project file: (.+)$/m.exec(t.getAttribute("title") ?? "")?.[1]?.trim();
+    if (f) out.add(f);
+  }
+  return [...out];
 }
 
 export interface DocTab extends DocRef {
@@ -108,4 +125,26 @@ export function openDoc(doc: DocRef): boolean {
     }
   }
   return false;
+}
+
+/** Click through Construct's main menu, e.g. ["Project", "Save as", "Download a copy"].
+ *  Menus open a moment after a click and ignore clicks on items that have only just appeared
+ *  (verified r506.4), so each level waits for its item and settles ~300 ms before clicking. */
+export async function clickMenuPath(path: string[]): Promise<boolean> {
+  const visible = (text: string) =>
+    [...document.querySelectorAll(SEL.menuItem)].find((i) => i.querySelector(SEL.menuItemText)?.textContent?.trim() === text && (i as HTMLElement).offsetParent !== null);
+  const main = document.querySelector(SEL.mainMenuButton);
+  if (!main) return false;
+  if (!visible(path[0])) synthClick(main);
+  for (const label of path) {
+    let el: Element | undefined;
+    for (let i = 0; i < 40 && !(el = visible(label)); i++) await sleep(50);
+    if (!el) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return false;
+    }
+    await sleep(300);
+    synthClick(el);
+  }
+  return true;
 }

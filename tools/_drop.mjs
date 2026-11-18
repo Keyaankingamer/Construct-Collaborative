@@ -1,0 +1,16 @@
+// capture a .c3p from Alice (9223) via the hooked download, then drop it onto Bob (9224)
+import { WebSocket } from "ws";
+async function page(port) {
+  const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page" && x.url.includes("editor.construct"));
+  const ws = new WebSocket(t.webSocketDebuggerUrl, { maxPayload: 1e9 });
+  await new Promise((r) => ws.once("open", r));
+  let id = 0;
+  return (expr) => new Promise((res) => { const my = ++id; const on = (m) => { const d = JSON.parse(m); if (d.id === my) { ws.off("message", on); res(d.result.result?.value ?? d.result); } }; ws.on("message", on); ws.send(JSON.stringify({ id: my, method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true } })); });
+}
+const A = await page(9223), B = await page(9224);
+// Alice: grab the last zip blob Construct created (hooked createObjectURL kept no reference, so re-hook to keep blobs)
+const b64 = await A(`(async()=>{ const blobs=[]; const ou=URL.createObjectURL; URL.createObjectURL=function(b){ if(b && b.type==='application/zip') blobs.push(b); return ou.call(URL,b)}; const oc=HTMLAnchorElement.prototype.click; let got=null; HTMLAnchorElement.prototype.click=function(){ if(this.download && this.download.endsWith('.c3p')) { got=blobs[blobs.length-1]; return; } return oc.call(this)}; const vis=t=>[...document.querySelectorAll('ui-menuitem')].find(i=>i.querySelector('.menu-item-text')?.textContent.trim()===t && i.offsetParent); const sc=el=>{const r=el.getBoundingClientRect(); const o={bubbles:true,cancelable:true,composed:true,button:0,buttons:1,clientX:r.x+10,clientY:r.y+r.height/2}; el.dispatchEvent(new PointerEvent('pointerdown',o)); el.dispatchEvent(new MouseEvent('mousedown',o)); el.dispatchEvent(new PointerEvent('pointerup',{...o,buttons:0})); el.dispatchEvent(new MouseEvent('mouseup',{...o,buttons:0})); el.dispatchEvent(new MouseEvent('click',{...o,buttons:0}));}; const w=ms=>new Promise(r=>setTimeout(r,ms)); sc(document.querySelector('#mainMenuButton')); await w(400); sc(vis('Project')); await w(400); sc(vis('Save as')); await w(400); sc(vis('Download a copy')); await w(600); const d=document.querySelector('#inputDialog'); [...d.querySelectorAll('button')].find(b=>b.textContent.trim()==='OK').click(); for(let i=0;i<40&&!got;i++) await w(100); HTMLAnchorElement.prototype.click=oc; URL.createObjectURL=ou; if(!got) return null; const buf=new Uint8Array(await got.arrayBuffer()); let s=''; for(let i=0;i<buf.length;i+=32768) s+=String.fromCharCode(...buf.subarray(i,i+32768)); return btoa(s); })()`);
+console.log("captured bytes (base64 length):", b64 && b64.length);
+const r = await B(`(async()=>{const b=Uint8Array.from(atob(${JSON.stringify(b64)}),c=>c.charCodeAt(0)); const f=new File([b],"Shared project.c3p",{type:"application/zip"}); const dt=new DataTransfer(); dt.items.add(f); for (const t of ["dragenter","dragover","drop"]) document.body.dispatchEvent(new DragEvent(t,{bubbles:true,cancelable:true,dataTransfer:dt})); await new Promise(r=>setTimeout(r,4000)); return {dialogs:[...document.querySelectorAll("dialog")].filter(d=>d.open).map(d=>d.id+": "+d.innerText.slice(0,200)), tabs:[...document.querySelectorAll("ui-tabbar.main-tabs ui-tab")].map(t=>t.title.slice(0,60))}})()`);
+console.log(JSON.stringify(r, null, 1));
+process.exit(0);

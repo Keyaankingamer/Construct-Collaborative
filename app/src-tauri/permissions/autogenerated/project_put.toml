@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-put"
+description = "Enables the project_put command without any pre-configured scope."
+commands.allow = ["project_put"]
+
+[[permission]]
+identifier = "deny-project-put"
+description = "Denies the project_put command without any pre-configured scope."
+commands.deny = ["project_put"]

@@ -82,6 +82,10 @@ export class RoomCore {
   private sessions = new Map<string, Session>();
   private log: LogEntry[] = [];
   private head = 0;
+  /** Sequence number of the latest change (project sharing records it with each capture). */
+  get currentHead(): number {
+    return this.head;
+  }
   private locks = new Map<string, Lock>();
   private blobs = new Map<string, { mime: string; data: string }>();
   private blobBytes = 0;
