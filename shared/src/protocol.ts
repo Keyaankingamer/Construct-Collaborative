@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.0";
+export const CORE_VERSION = "0.3.1";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
