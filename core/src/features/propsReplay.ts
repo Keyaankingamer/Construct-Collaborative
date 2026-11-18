@@ -206,12 +206,17 @@ export class PropsReplay {
     every(500, () => this.tilemaps.capture());
     // Capture the final table even when the user edits and closes between timer ticks. Detached
     // dialogs retain their rows, so closing cannot discard the last committed edit.
+    // Only the `open` attribute (and top-level insertions) are watched: a subtree childList
+    // observer fired for every event-sheet row Construct renders and lagged big sheets.
     const dialogs = `${SEL.ivarsDialog}, ${SEL.ivarEditDialog}, ${UNVERIFIED_SEL.behaviorsDialog}, ${UNVERIFIED_SEL.effectsDialog}`;
-    new MutationObserver((records) => {
-      if (records.some((r) => (r.target instanceof Element && r.target.closest(dialogs)) ||
-        [...r.addedNodes, ...r.removedNodes].some((n) => n instanceof Element && (n.matches(dialogs) || n.querySelector(dialogs)))))
+    const onDialogs: MutationCallback = (records) => {
+      if (records.some((r) => (r.target instanceof Element && r.target.matches(dialogs)) ||
+        [...r.addedNodes, ...r.removedNodes].some((n) => n instanceof Element && n.matches(dialogs))))
         { this.watchIvarsDialog(); this.components.capture(); }
-    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    };
+    // (observe() on the same node replaces options, so these are two observers)
+    new MutationObserver(onDialogs).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
+    new MutationObserver(onDialogs).observe(document.body, { childList: true }); // top-level dialogs; the timer covers the rest
     document.addEventListener("focusin", (e) => {
       if (e.isTrusted && (e.target as Element)?.closest?.(dialogs)) this.watchIvarsDialog();
     }, true);
