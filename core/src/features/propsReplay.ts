@@ -299,7 +299,10 @@ export class PropsReplay {
   private busy(): boolean {
     if (performance.now() - this.lastPointer < 400) return true;
     const a = document.activeElement;
-    if (a && a !== document.body && a.closest?.(`${SEL.propertiesBar}, input, textarea, select`)) return true;
+    // Typing or choosing in a control. A link/button left focused (e.g. "Effects" after its dialog
+    // closed) is not "busy": that stalled the queue until the user clicked elsewhere.
+    if (a && a !== document.body && (a instanceof HTMLTextAreaElement || a instanceof HTMLSelectElement || (a as HTMLElement).isContentEditable ||
+      (a instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit"].includes(a.type)))) return true;
     for (const d of document.querySelectorAll(SEL.openDialogs)) if (isShown(d)) return true;
     return false;
   }

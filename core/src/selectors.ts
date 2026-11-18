@@ -147,7 +147,8 @@ export const UNVERIFIED_SEL = {
   behaviorsLink: "ui-proprow.behaviors.addEditLink a, ui-proprow.behaviours.addEditLink a",
   effectsLink: "ui-proprow.effects.addEditLink a",
   componentTable: "ui-table",
-  componentRows: "ui-table-row:not([filler])",
+  // the header is a ui-table-row[toprow] outside the scroll container (verified r506.4)
+  componentRows: ".table-scroll-container ui-table-row:not([filler])",
   componentName: "[columnname=name]",
   behaviorAddon: "[columnname=behavior], [columnname=type]",
   effectAddon: "[columnname=effect], [columnname=type]",
