@@ -531,6 +531,14 @@ export class LayoutSync {
 
   private pendingCreates: { op: Extract<InstanceOp, { k: "inst.create" }>; who: string }[] = [];
 
+  /** Instance id ↔ local UID (props replay, D30). */
+  gidOf(uid: number): string {
+    return this.tracker.gidOf(uid);
+  }
+  uidOf(gid: string): number | null {
+    return this.tracker.uidOf(gid);
+  }
+
   /** A different project was opened (project sharing): forget instance ids and pending creates. */
   resetProject() {
     this.tracker = new InstanceTracker(`${this.client.settings.userId.replace(/[^\w-]/g, "").slice(0, 12)}.${uuid().slice(0, 6)}`);

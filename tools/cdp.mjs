@@ -75,6 +75,10 @@ if (cmd === "eval") {
   }
   await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: x2, y: y2, button: "left", buttons: 0, clickCount: 1 });
   console.log("dragged", x1, y1, "->", x2, y2);
+} else if (cmd === "type") {
+  // Real (trusted) text input into the focused element.
+  await call("Input.insertText", { text: arg });
+  console.log("typed", arg);
 } else if (cmd === "console") {
   // Reload the page and print console output / exceptions for `arg` seconds (default 10).
   ws.on("message", (raw) => {

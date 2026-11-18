@@ -136,7 +136,20 @@ export type ImageOp = { k: "img.replace"; objectType: string; animations: AnimDa
 
 export type NoticeOp = { k: "struct.notice"; what: string };
 
-export type Op = EventOp | InstanceOp | ImageOp | NoticeOp;
+/** A properties-bar edit replayed on everyone's editor (D30): row = section title + label + nth
+ *  occurrence; target = an instance (layout + gid) or, with gid null, the object type itself. */
+export interface PropsSetOp {
+  k: "props.set";
+  objectType: string;
+  layout: string | null;
+  gid: string | null;
+  section: string;
+  label: string;
+  nth: number;
+  value: string | boolean;
+}
+
+export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp;
 
 export interface MemberState {
   sessionId: string;

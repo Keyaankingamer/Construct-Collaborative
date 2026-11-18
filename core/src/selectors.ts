@@ -42,6 +42,9 @@ export const SEL = {
   // Main menu (r506.4): #mainMenuButton opens ui-menu.mainmenu; "Project" opens a second ui-menu with
   // Save, Save as, Preview, Remote preview, Debug, Export, … Items need clicks with coordinates.
   mainMenuButton: "#mainMenuButton",
+  // View → Bars → Instances Bar (r506.4): a floating ui-pane listing the active layout's instances as
+  // tree items "Name - UID"; clicking one selects that instance (properties bar updates synchronously).
+  instancesBar: "#instanceBar",
   menuItem: "ui-menuitem",
   menuItemText: ".menu-item-text",
 
