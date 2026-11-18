@@ -54,6 +54,26 @@ if (cmd === "eval") {
   if (!p) throw new Error(`no element for ${arg}`);
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, x: p[0], y: p[1], button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
   console.log("clicked", arg, p);
+} else if (cmd === "clickxy" || cmd === "dblxy") {
+  // Real (trusted) click / double-click at "x,y" (CSS px), e.g. on the layout view to insert objects.
+  const [x, y] = arg.split(",").map(Number);
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  for (let n = 1; n <= (cmd === "dblxy" ? 2 : 1); n++) {
+    await call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: n });
+    await call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: n });
+  }
+  console.log(cmd, x, y);
+} else if (cmd === "drag") {
+  // Real drag "x1,y1,x2,y2" in 12 steps (e.g. moving an object on the layout).
+  const [x1, y1, x2, y2] = arg.split(",").map(Number);
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x1, y: y1 });
+  await call("Input.dispatchMouseEvent", { type: "mousePressed", x: x1, y: y1, button: "left", buttons: 1, clickCount: 1 });
+  for (let i = 1; i <= 12; i++) {
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x1 + ((x2 - x1) * i) / 12, y: y1 + ((y2 - y1) * i) / 12, button: "left", buttons: 1 });
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: x2, y: y2, button: "left", buttons: 0, clickCount: 1 });
+  console.log("dragged", x1, y1, "->", x2, y2);
 } else if (cmd === "console") {
   // Reload the page and print console output / exceptions for `arg` seconds (default 10).
   ws.on("message", (raw) => {

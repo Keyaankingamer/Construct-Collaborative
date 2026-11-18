@@ -259,7 +259,7 @@ async function main() {
 
   // ---- Preview: sync everything with everyone first (previewSync.ts) ----
   new PreviewSync(client, ui, events, layout);
-  if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout);
+  if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout, () => quiet(installAddon()));
 
   // ---- document presence (active doc + open tabs) ----
   let lastDocKey = "";

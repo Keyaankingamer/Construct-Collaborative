@@ -78,9 +78,14 @@ export class StructureWatch {
       if (op.k !== "struct.notice" || sid === client.sessionId) return;
       const who = client.members.get(sid)?.user.name ?? "A collaborator";
       const what = String((op as NoticeOp).what).slice(0, 300);
+      // The host's app shares an updated copy automatically (project sharing); anyone else's
+      // structural change can't reach the room until the host makes it too.
+      const byHost = client.members.get(sid)?.role === "host";
       this.ui.banner(
         `struct:${sid}`,
-        `${who} ${what}. Project structure doesn't sync live yet: reload the project once ${who} has saved and shared it.`,
+        byHost
+          ? `${who} ${what}. An updated copy of the project is on its way: accept it when it's offered.`
+          : `${who} ${what}. Only the host's project structure is shared, so this change won't reach the others: ask ${who === "A collaborator" ? "them" : who} to have the host make it instead.`,
         "#FFC53D",
         { label: "Dismiss", run: () => this.ui.banner(`struct:${sid}`, null) },
       );

@@ -17,6 +17,7 @@ export const SEL = {
   inputDialog: "dialog#inputDialog[open]", // text prompt, e.g. "Download a copy: Enter the name of the file…" [OK] [Cancel] (r506.4)
   confirmCheckDialog: "dialog#confirmCheckDialog[open]", // e.g. "Open second project" [Close previous project] [Open both projects] (r506.4)
   progressDialog: "dialog#progressDialog[open]", // "Opening..." while a project loads (r506.4)
+  missingAddonsDialog: "dialog#missingAddonsDialog[open]", // "Missing addons … Plugin <Name> (<ID>) by <Author>" [Close] (r506.4)
   // Start page / empty editor: links that create or open a project (r506.4)
   startPageProjectLinks: "a.createnew, a.openexamplebrowser",
 

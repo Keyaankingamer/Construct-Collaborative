@@ -16,6 +16,7 @@ import { InstanceTracker, type TrackedInst } from "./instances.js";
 import { health } from "../health.js";
 import { diffProps, discoverIds, readProps, writeProps } from "./props.js";
 import { isDrag, marqueeRect, pointInQuad } from "./marquee.js";
+import { solveMap, type Sample } from "./viewmap.js";
 
 const makeColor = (r: number, g: number, b: number, a: number) => {
   const C = (globalThis as { SDK?: { Color?: new (r: number, g: number, b: number, a: number) => unknown } }).SDK?.Color;
@@ -28,7 +29,6 @@ interface ViewMap {
   s: number;
   ts: number;
 }
-type Sample = { cx: number; cy: number; lx: number; ly: number };
 
 export class LayoutSync {
   private maps = new Map<string, ViewMap>();
@@ -50,6 +50,8 @@ export class LayoutSync {
   private lastConflictToast = 0;
   private pointerDown = false;
   private lastPoll = 0;
+  /** object types whose GetAllInstances throws (single-global plugins): skipped when scanning */
+  private noInstances = new Set<string>();
   // local box selection being dragged (see marquee.ts)
   private drag: { layout: string; lx: number; ly: number; cx: number; cy: number; box: boolean | null; sent: boolean } | null = null;
 
@@ -65,12 +67,22 @@ export class LayoutSync {
     client.on("op", (op, sid) => {
       if (op.k.startsWith("inst.")) this.applyRemote(op as InstanceOp, sid);
     });
+    // Errors here used to be swallowed silently, which hid a bug that broke layout sync entirely.
+    // Now: warn once per distinct error, and turn the feature off (red banner) if it keeps failing.
+    const warned = new Set<string>();
+    let failures = 0;
     const loop = () => {
       try {
         this.draw();
         this.poll();
+        failures = 0;
       } catch (e) {
-        console.debug("[CC] layout loop", e);
+        const msg = String((e as Error)?.message ?? e);
+        if (!warned.has(msg)) {
+          warned.add(msg);
+          console.warn("[CC] layout sync error:", e);
+        }
+        if (++failures > 600) health.fail("layout", `layout sync keeps failing (${msg})`, 1);
       }
       requestAnimationFrame(loop); // poll() is time-gated itself
     };
@@ -176,21 +188,9 @@ export class LayoutSync {
   }
 
   private addSample(layout: string, s: Sample, zoom: number) {
-    const list = this.samples.get(layout) ?? [];
-    list.push(s);
-    if (list.length > 6) list.shift();
-    this.samples.set(layout, list);
-    // find a sample far enough from the newest to solve the scale robustly
-    let scale = Number.isFinite(zoom) ? zoom : 1;
-    for (const o of list) {
-      const dlx = s.lx - o.lx;
-      if (Math.abs(dlx) > 8) {
-        const est = (s.cx - o.cx) / dlx;
-        if (est > 0 && (!Number.isFinite(zoom) || Math.abs(est - zoom) / zoom < 0.5)) scale = est;
-        break;
-      }
-    }
-    this.maps.set(layout, { s: scale, ox: s.cx - s.lx * scale, oy: s.cy - s.ly * scale, ts: performance.now() });
+    const map = solveMap(this.samples.get(layout) ?? [], s, zoom);
+    this.samples.set(layout, map.samples);
+    this.maps.set(layout, { s: map.s, ox: map.ox, oy: map.oy, ts: performance.now() });
   }
 
   private toClient(layout: string, x: number, y: number) {
@@ -281,9 +281,19 @@ export class LayoutSync {
     const list: TrackedInst[] = [];
     const raw = new Map<number, SdkWorldInstance>();
     for (const name of getObjectTypeNames()) {
+      if (this.noInstances.has(name)) continue;
       const ot = sdk.project.GetObjectTypeByName(name);
       if (!ot?.GetAllInstances) continue;
-      for (const i of ot.GetAllInstances() as SdkWorldInstance[]) {
+      let all: SdkWorldInstance[];
+      try {
+        all = ot.GetAllInstances() as SdkWorldInstance[];
+      } catch {
+        // Single-global types (our own Construct Collab object, 3D camera, …) throw
+        // "unexpected type" here (verified r506.4). They have no layout instances: skip them.
+        this.noInstances.add(name);
+        continue;
+      }
+      for (const i of all) {
         const lay = i.GetLayout?.();
         if (!lay) continue;
         this.layouts.set(lay.GetName(), lay);

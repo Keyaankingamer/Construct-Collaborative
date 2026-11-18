@@ -18,6 +18,8 @@ import { app } from "../app.js";
 import { SEL } from "../selectors.js";
 import { clickMenuPath, getDocTabs, getProjectFiles, getProjectName } from "../editor.js";
 import { every, h, log, quiet, sleep } from "../dom.js";
+import { snapshotProject } from "./structure.js";
+import { ADDON_ID } from "../addon.js";
 
 const BIG_PROJECT = 30 * 1024 * 1024;
 const TYPICAL_SPEED = 2 * 1024 * 1024; // bytes/s, a cautious guess for a VPN connection
@@ -35,13 +37,14 @@ export function fmtDuration(sec: number): string {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-/** The open project's identity: its name plus the file it came from (tab tooltips show it). */
+/** The open project's identity: name, file, and its structure (layouts, sheets, object types…).
+ *  Structure changes can't sync live, so a change here makes the host share an updated copy. */
 function projectIdentity(): string | null {
   const name = getProjectName();
   if (!name) return null;
   const tab = getDocTabs()[0];
   const file = /Project file: (.+)$/m.exec(tab?.el.getAttribute("title") ?? "")?.[1]?.trim() ?? "";
-  return `${name}\u0000${file}`;
+  return `${name}\u0000${file}\u0000${[...snapshotProject()].sort().join("\u0001")}`;
 }
 
 async function sha256Hex(buf: ArrayBuffer): Promise<string> {
@@ -75,6 +78,7 @@ export class ProjectShare {
     private hosting: () => boolean,
     private events: EventSheetSync,
     private layout: LayoutSync,
+    private installAddon: () => void,
   ) {
     client.on("project", (info) => this.onProject(info));
     client.on("project.missing", () => {
@@ -114,6 +118,10 @@ export class ProjectShare {
     try {
       const blob = await this.capture();
       if (!blob) throw new Error("Construct didn't produce a project file");
+      // Everyone who opens this file identifies its objects by UID ("uid:<n>"). Re-baseline ours
+      // the same way, or objects made earlier this session keep their "<creator>:<uid>" ids here
+      // and get re-created as duplicates on the other side.
+      this.layout.resetProject();
       const buf = await blob.arrayBuffer();
       const hash = await sha256Hex(buf);
       const bytes = new Uint8Array(buf);
@@ -178,22 +186,30 @@ export class ProjectShare {
   private showOffer(info: ProjectInfo) {
     const open = getProjectName();
     const big = info.size > BIG_PROJECT;
+    // Already on an earlier version of the room's project: this is an update (e.g. new object types).
+    const update = !!this.openedHash && open === info.name;
     const body = h("div", { className: "cc-card-body" });
     body.append(
-      h("div", { className: "cc-hint" }, `${fmtSize(info.size)} · everyone in the room works on this project.`),
+      h(
+        "div",
+        { className: "cc-hint" },
+        update
+          ? `${fmtSize(info.size)} · ${info.by} changed the project's structure (layouts, event sheets, object types…). Get the update to stay in sync.`
+          : `${fmtSize(info.size)} · everyone in the room works on this project.`,
+      ),
       ...(big ? [h("div", { className: "cc-warn" }, `Big project: downloading takes about ${fmtDuration(info.size / TYPICAL_SPEED)} on a typical connection.`)] : []),
-      ...(open ? [h("div", { className: "cc-hint" }, `"${open}" will be closed without saving. Save it first if you need it.`)] : []),
+      ...(open && !update ? [h("div", { className: "cc-hint" }, `"${open}" will be closed without saving. Save it first if you need it.`)] : []),
     );
-    const dl = h("button", { className: "cc-btn primary" }, "Download & open");
+    const dl = h("button", { className: "cc-btn primary" }, update ? "Get update" : "Download & open");
     dl.onclick = () => this.startDownload(info);
-    const manual = h("button", { className: "cc-btn" }, "Open project manually");
-    manual.title = "Open your own copy of the same project instead";
+    const manual = h("button", { className: "cc-btn" }, update ? "Later" : "Open project manually");
+    manual.title = update ? "Keep working; you can get the update from the room panel" : "Open your own copy of the same project instead";
     manual.onclick = () => {
       this.manualFor = info.hash;
       this.closeCard();
-      this.ui.toast(`Open your copy of "${info.name}" (Menu → Project → Open). It has to be the same project as ${info.by}'s.`, undefined, 9000);
+      if (!update) this.ui.toast(`Open your copy of "${info.name}" (Menu → Project → Open). It has to be the same project as ${info.by}'s.`, undefined, 9000);
     };
-    this.showCard(`${info.by} opened "${info.name}"`, body, [dl, manual]);
+    this.showCard(update ? `${info.by} updated "${info.name}"` : `${info.by} opened "${info.name}"`, body, [dl, manual]);
   }
 
   private startDownload(info: ProjectInfo) {
@@ -253,6 +269,9 @@ export class ProjectShare {
   private async openFile(file: File, info: ProjectInfo) {
     this.opening = true;
     try {
+      this.events.flushLocal();
+      this.layout.flushLocal();
+      await sleep(300);
       // Close what's open first (the user agreed in our prompt), so the download is the only
       // project. Construct closes without asking (verified r506.4); if it does ask, the user answers.
       for (let tries = 0; getProjectFiles().length && tries < 6; tries++) {
@@ -270,6 +289,13 @@ export class ProjectShare {
         return files.length === 1 && files[0] === file.name;
       };
       for (let i = 0; i < 1200; i++) {
+        // The project needs addons this editor doesn't have: Construct refuses to open it.
+        const missing = document.querySelector(SEL.missingAddonsDialog);
+        if (missing) {
+          const text = missing.textContent ?? "";
+          (missing.querySelector("button") as HTMLElement | null)?.click();
+          return this.missingAddons(text, info);
+        }
         const confirm = document.querySelector(SEL.confirmCheckDialog);
         const close = confirm && [...confirm.querySelectorAll("button")].find((b) => /close previous project/i.test(b.textContent ?? ""));
         if (close) (close as HTMLElement).click();
@@ -288,6 +314,29 @@ export class ProjectShare {
     } finally {
       this.opening = false;
     }
+  }
+
+  /** Construct listed addons the downloaded project needs. Ours we can install; others the user must. */
+  private missingAddons(dialogText: string, info: ProjectInfo) {
+    this.download = null;
+    const others = [...dialogText.matchAll(/(?:Plugin|Behavior|Effect|Theme)\s+(.+?)\s+\(([\w-]+)\)/g)].filter((m) => m[2] !== ADDON_ID).map((m) => m[1]);
+    const ours = dialogText.includes(ADDON_ID);
+    const parts: string[] = [];
+    if (ours) parts.push("the Construct Collab addon (Construct restarts after installing it)");
+    if (others.length) parts.push(`${others.join(", ")} (install ${others.length === 1 ? "it" : "them"} from the Addon Exchange or ask ${info.by})`);
+    const buttons: HTMLElement[] = [];
+    if (ours) {
+      const inst = h("button", { className: "cc-btn primary" }, "Install addon");
+      inst.onclick = () => {
+        this.closeCard();
+        this.installAddon();
+      };
+      buttons.push(inst);
+    }
+    const retry = h("button", { className: "cc-btn" }, "Try again");
+    retry.onclick = () => this.startDownload(info);
+    buttons.push(retry);
+    this.showCard(`"${info.name}" needs addons you don't have`, h("div", { className: "cc-card-body" }, h("div", { className: "cc-hint" }, `Install ${parts.join(" and ")}, then download the project again.`)), buttons);
   }
 
   private fail(msg: string) {
