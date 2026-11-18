@@ -15,6 +15,7 @@ import type { CollabClient } from "../client.js";
 import type { UI } from "../ui/ui.js";
 import type { EventSheetSync } from "./eventsheet.js";
 import type { LayoutSync } from "./layout.js";
+import type { PropsReplay } from "./propsReplay.js";
 import { SEL } from "../selectors.js";
 import { clickMenuPath, getActiveDoc, openDoc } from "../editor.js";
 import { log, quiet, sleep, synthClick, uuid } from "../dom.js";
@@ -38,6 +39,7 @@ export class PreviewSync {
     private ui: UI,
     private events: EventSheetSync,
     private layout: LayoutSync,
+    private props: PropsReplay,
   ) {
     this.installIntercept();
     // Construct opens previews with window.open: note when that happens (to detect a failed replay).
@@ -60,7 +62,7 @@ export class PreviewSync {
   /** Is there anything to sync? (alone in the room with nothing queued → preview straight away) */
   private needed(): boolean {
     if (!this.client.live || performance.now() < this.bypassUntil) return false;
-    return this.client.members.size > 0 || this.events.queuedSheets().length > 0 || this.layout.pendingLayouts().length > 0;
+    return this.client.members.size > 0 || this.events.queuedSheets().length > 0 || this.layout.pendingLayouts().length > 0 || this.props.pending > 0;
   }
 
   private installIntercept() {
@@ -137,6 +139,7 @@ export class PreviewSync {
       // 2. our own changes
       this.events.flushLocal();
       this.layout.flushLocal();
+      this.props.flushLocal();
       if (!(await this.until(() => this.client.pendingEventOps === 0, OWN_TIMEOUT))) problems.push("your last change is still on its way");
       // 3. everyone else's
       // Only members whose app answers sync requests (older versions don't; don't wait for them).
@@ -159,8 +162,17 @@ export class PreviewSync {
       for (const name of this.layout.pendingLayouts()) {
         openDoc({ kind: "layout", name });
         const done = await this.until(() => !this.layout.pendingLayouts().includes(name), Math.max(500, deadline - performance.now()));
-        if (!done) problems.push(`new objects on "${name}" couldn't be created`);
+        if (!done) problems.push(`layout changes on "${name}" couldn't be applied`);
       }
+      // Follow the head of the settings queue, rather than waiting for *all* edits on a layout:
+      // A -> B -> A must visit B before the final A edit can finish.
+      while (this.props.pending && !this.props.blocked && performance.now() < deadline) {
+        const name = this.props.nextLayout();
+        const doc = getActiveDoc();
+        if (name && (doc?.kind !== "layout" || doc.name !== name)) openDoc({ kind: "layout", name });
+        await sleep(50);
+      }
+      if (this.props.pending) problems.push("object settings are still waiting to be applied");
       if (back) {
         const now = getActiveDoc();
         if (!now || now.kind !== back.kind || now.name !== back.name) {
@@ -193,6 +205,7 @@ export class PreviewSync {
   private async answer(id: string) {
     this.events.flushLocal();
     this.layout.flushLocal();
+    this.props.flushLocal();
     await this.until(() => this.client.pendingEventOps === 0, OWN_TIMEOUT);
     this.client.setPresence({ syncAck: id }, true);
   }

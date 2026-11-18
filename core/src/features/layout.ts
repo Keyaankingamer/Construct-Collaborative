@@ -31,6 +31,9 @@ interface ViewMap {
 }
 
 export class LayoutSync {
+  /** D32: a DOM adapter may attempt real deletes; the marker stays until SDK removal is seen. */
+  onRemoteDelete: ((layout: string, gid: string, who: string) => void) | null = null;
+  onRemoteLayer: ((layout: string, gid: string, layer: string, who: string) => void) | null = null;
   private maps = new Map<string, ViewMap>();
   /** measured layout margins (exact mapping), recent samples, and this frame's view of each layout */
   private margins = new Map<string, { x: number; y: number }>();
@@ -57,6 +60,9 @@ export class LayoutSync {
   private lastLayoutInput = 0;
   /** object types whose GetAllInstances throws (single-global plugins): skipped when scanning */
   private noInstances = new Set<string>();
+  // UNVERIFIED_UI: staged clipboard copies must not echo as ordinary local creates.
+  private stagedInstances = new Set<number>();
+  private instanceMutationDepth = 0;
   // local box selection being dragged (see marquee.ts)
   private drag: { layout: string; lx: number; ly: number; cx: number; cy: number; box: boolean | null; sent: boolean } | null = null;
 
@@ -70,7 +76,7 @@ export class LayoutSync {
     this.tracker = new InstanceTracker(`${client.settings.userId.replace(/[^\w-]/g, "").slice(0, 12)}.${uuid().slice(0, 6)}`);
     this.installCursor();
     client.on("op", (op, sid) => {
-      if (op.k.startsWith("inst.")) this.applyRemote(op as InstanceOp, sid);
+      if (op.k.startsWith("inst.") && op.k !== "inst.tilemap") this.applyRemote(op as InstanceOp, sid);
     });
     // Errors here used to be swallowed silently, which hid a bug that broke layout sync entirely.
     // Now: warn once per distinct error, and turn the feature off (red banner) if it keeps failing.
@@ -335,6 +341,7 @@ export class LayoutSync {
         this.layouts.set(lay.GetName(), lay);
         if (lay.GetName() !== layout) continue;
         const uid = i.GetUID();
+        if (this.stagedInstances.has(uid)) continue;
         raw.set(uid, i);
         list.push({ uid, layout, layer: i.GetLayer?.()?.GetName() ?? "", objectType: name, t: readT(i) });
       }
@@ -344,6 +351,7 @@ export class LayoutSync {
 
   private lastSelKey = "";
   private poll() {
+    if (this.instanceMutationDepth) return;
     const sdk = getSdk();
     const doc = getActiveDoc();
     if (!sdk || !this.client.live || !doc || doc.kind !== "layout" || !health.enabled("layout")) return;
@@ -471,6 +479,8 @@ export class LayoutSync {
       const inst = raw.get(mv.uid);
       if (inst) this.setTransform(inst, mv.t);
     }
+    for (const change of plan.layers)
+      this.onRemoteLayer?.(op.layout, this.tracker.gidOf(change.uid), change.layer, who);
     for (const sn of op.insts) {
       const uid = this.tracker.uidOf(sn.gid);
       const inst = uid !== null ? raw.get(uid) : undefined;
@@ -478,11 +488,14 @@ export class LayoutSync {
     }
     for (const c of plan.create)
       this.applyCreate(sdk, { k: "inst.create", layout: op.layout, layer: c.layer, gid: c.gid, objectType: c.objectType, t: c.t, props: c.props }, who);
-    for (const uid of plan.remove) this.tracker.markRemoteDelete(uid, `${who} (resync)`, op.layout);
-    const n = plan.move.length + plan.create.length + plan.remove.length;
+    for (const uid of plan.remove) {
+      this.tracker.markRemoteDelete(uid, `${who} (resync)`, op.layout);
+      this.onRemoteDelete?.(op.layout, this.tracker.gidOf(uid), who);
+    }
+    const n = plan.move.length + plan.layers.length + plan.create.length + plan.remove.length;
     if (n)
       this.ui.toast(
-        `"${op.layout}" was brought in line with ${who}'s copy: ${plan.move.length} moved, ${plan.create.length} added${plan.remove.length ? `, ${plan.remove.length} marked ✕ to delete` : ""}.`,
+        `"${op.layout}" was brought in line with ${who}'s copy: ${plan.move.length} moved, ${plan.layers.length} layer changes queued, ${plan.create.length} added${plan.remove.length ? `, ${plan.remove.length} deletions pending` : ""}.`,
         "#FFC53D",
         7000,
       );
@@ -503,6 +516,7 @@ export class LayoutSync {
     if (op.k === "inst.create") return this.applyCreate(sdk, op, who);
     if (op.k === "inst.snapshot") return this.applySnapshot(sdk, op, who);
     const uid = this.tracker.uidOf(op.gid);
+    if (op.k === "inst.layer") return this.onRemoteLayer?.(op.layout, op.gid, op.layer, who);
     if (op.k === "inst.props") {
       const target = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
       if (!target || uid === null) return;
@@ -513,9 +527,10 @@ export class LayoutSync {
     const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
     if (op.k === "inst.delete") {
       if (!inst || uid === null) return;
-      // The SDK has no instance delete and synthetic input on the layout view crashes Construct,
-      // so mark it and let the user press Delete (HANDOFF D13).
+      // Mark before attempting the Instances Bar delete. A successful removal is suppressed by
+      // the next tracker scan; a failed attempt keeps D13's visible fallback (D32).
       this.tracker.markRemoteDelete(uid, who, op.layout);
+      if (this.onRemoteDelete) return this.onRemoteDelete(op.layout, op.gid, who);
       this.ui.toast(`${who} deleted ${inst.GetObjectType?.()?.GetName?.() ?? "an object"} in "${op.layout}". It's marked with ✕: select it and press Delete.`, "#FFC53D", 7000);
       return;
     }
@@ -538,6 +553,26 @@ export class LayoutSync {
   uidOf(gid: string): number | null {
     return this.tracker.uidOf(gid);
   }
+  noteLayerApplied(uid: number, layer: string) { this.tracker.noteLayerApplied(uid, layer); }
+
+  /** UNVERIFIED_UI: one tilemap swap at a time; suppress polling of its intermediate copies. */
+  async withInstanceMutation<T>(run: () => Promise<T>): Promise<T> {
+    this.instanceMutationDepth++;
+    try { return await run(); }
+    finally { this.instanceMutationDepth--; this.lastPoll = 0; }
+  }
+  stageInstance(uid: number) { this.stagedInstances.add(uid); }
+  noteReplacementDelete(uid: number, layout: string) { this.tracker.markRemoteDelete(uid, "tilemap update", layout); }
+  replaceInstance(gid: string, oldUid: number, inst: SdkWorldInstance) {
+    const layout = inst.GetLayout()?.GetName();
+    const layer = inst.GetLayer?.()?.GetName();
+    if (!layout || layer === undefined) throw new Error("Replacement has no layout/layer");
+    this.tracker.replace(gid, oldUid, { uid: inst.GetUID(), layout, layer, objectType: inst.GetObjectType().GetName(), t: readT(inst) });
+    this.stagedInstances.delete(inst.GetUID());
+    this.raw.delete(oldUid);
+    this.raw.set(inst.GetUID(), inst);
+    if (this.selProps?.uid === oldUid) this.selProps = null;
+  }
 
   /** A different project was opened (project sharing): forget instance ids and pending creates. */
   resetProject() {
@@ -545,6 +580,7 @@ export class LayoutSync {
     this.pendingCreates = [];
     this.layouts.clear();
     this.raw.clear();
+    this.stagedInstances.clear();
     this.ui.banner("inst-pending", null);
   }
 

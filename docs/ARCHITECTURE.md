@@ -22,6 +22,20 @@
 
 ## 1. Goals and non-goals
 
+### Implemented settings replay (0.3.2)
+
+| Operation | Capture and application |
+|---|---|
+| `props.set` | Trusted committed properties-bar edit; receiver selects the mapped instance in the Instances Bar, edits the addressed row, and restores the prior subject. |
+| `type.ivars` | Definition list on dialog close, plus observed committed rename steps. Receiver reconciles through the variable dialogs and verifies the final table. Delete/add is not inferred to be a rename. |
+| `inst.layer` | SDK polling detects a layer-name change; snapshot reconciliation also repairs layer-only drift. Receiver resolves the local dropdown option by name and confirms the SDK layer. |
+| `inst.delete` | Mark first, queue a validated Instances Bar Delete attempt, then confirm SDK disappearance. An ignored or failed attempt keeps the visible marker. |
+
+Settings, layers and deletes use one FIFO queue: waiting operations retain order; failures pause behind Retry; arrivals during replay are retained. Preview follows the head of this queue across layouts and reports incomplete settings. Replacing a downloaded project suspends replay, cancels old work, cleans up owned dialogs, and clears the queue before rejoining.
+
+**Verification:** model/adapter regressions pass. The previous session verified Tags and variable creation live; the expanded UI paths still require live two-copy testing. Behavior/effect add/remove and tilemap painting remain unimplemented.
+
+
 **Goals (v1)**
 - Roblox Team Create-style **presence**: a colour per collaborator, live cursors, which layout or event sheet each person is in (project-bar and tab dots), and their selections.
 - **Layout sync**: instance moves, resizes, rotations and property edits; create and delete.

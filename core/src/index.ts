@@ -260,10 +260,10 @@ async function main() {
   }
 
   // ---- Preview: sync everything with everyone first (previewSync.ts) ----
-  new PreviewSync(client, ui, events, layout);
   new PropsLock(client, ui);
-  new PropsReplay(client, ui, layout);
-  if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout, () => quiet(installAddon()));
+  const propsReplay = new PropsReplay(client, ui, layout);
+  new PreviewSync(client, ui, events, layout, propsReplay);
+  if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout, () => quiet(installAddon()), propsReplay);
 
   // ---- document presence (active doc + open tabs) ----
   let lastDocKey = "";

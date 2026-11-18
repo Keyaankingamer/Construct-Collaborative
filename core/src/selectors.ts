@@ -52,7 +52,16 @@ export const SEL = {
   ivarsDialog: "dialog#instanceVariablesDialog",
   ivarsLink: "ui-proprow.instanceVariables.addEditLink a",
   ivarsAdd: "a.tableFooterContent",
+  ivarTable: "ui-table",
   ivarRows: "ui-table .table-scroll-container ui-table-row:not([filler])",
+  ivarCellName: "[columnname=name]",
+  ivarCellType: "[columnname=type]",
+  ivarCellInitial: "[columnname=initial-value]",
+  ivarCellShow: "[columnname=show] ui-icon",
+  ivarCellDescription: "[columnname=description]",
+  propControl: "ui-propvalue input, ui-propvalue select, ui-propvalue textarea",
+  dialogButton: "button",
+  openDialogs: "dialog[open]",
   dialogClose: "ui-close-button",
   ivarEditDialog: "dialog#editInstanceVariableDialog",
   ivarName: "#instVarNameInput",
@@ -61,6 +70,7 @@ export const SEL = {
   ivarDesc: "#instVarDescInput",
   ivarShow: "#instVarShowInput",
   menuItem: "ui-menuitem",
+  menuRoot: "ui-menu",
   menuItemText: ".menu-item-text",
 
   // --- panes ---
@@ -124,6 +134,27 @@ export const SEL = {
   // --- animations / image editor (🧪 UNVERIFIED: spike S9, confirm on a licensed editor) ---
   imageEditorDialog: "dialog#animationsEditorDialog, dialog#imageEditorDialog, dialog[id*='nimation'], dialog[id*='mageEditor']",
   imageEditorCaption: /(?:Edit image|Animations editor|Edit animations)\s*[:\-–]\s*(.+)$/i,
+} as const;
+
+/** UNVERIFIED_UI: all selectors below are assumptions, NOT r506.4 observations.
+ * See docs/UNVERIFIED-UI.md before changing their status or claiming live support. */
+export const UNVERIFIED_SEL = {
+  behaviorsDialog: "dialog#behaviorsDialog, dialog#objectBehaviorsDialog",
+  effectsDialog: "dialog#effectsDialog, dialog#objectEffectsDialog",
+  behaviorsLink: "ui-proprow.behaviors.addEditLink a, ui-proprow.behaviours.addEditLink a",
+  effectsLink: "ui-proprow.effects.addEditLink a",
+  componentTable: "ui-table",
+  componentRows: "ui-table-row:not([filler])",
+  componentName: "[columnname=name]",
+  behaviorAddon: "[columnname=behavior], [columnname=type]",
+  effectAddon: "[columnname=effect], [columnname=type]",
+  componentAdd: "a.tableFooterContent",
+  behaviorPicker: "dialog#createNewBehaviorDialog, dialog#addBehaviorDialog",
+  effectPicker: "dialog#createNewEffectDialog, dialog#addEffectDialog",
+  pickerSearch: "input[type=search], input[type=text]",
+  pickerItem: "ui-iconviewitem",
+  pickerItemText: ".iconViewItemText",
+  nameInput: "input[type=text], input:not([type])",
 } as const;
 
 /** Features declare probes; failed probes disable the feature (see ARCHITECTURE §10). */

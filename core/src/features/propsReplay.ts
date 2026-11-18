@@ -9,20 +9,30 @@
 //   needed) or the object type in the project bar, set the same row, then put the user's own
 //   selection back. Selection changes apply synchronously, so it all happens within one task and
 //   nothing flickers on screen.
-import type { IvarDef, IvarsOp, PropsSetOp } from "@cc/shared";
+import type { ComponentsOp, InstanceOp, IvarDef, IvarRename, IvarsOp, PropsSetOp, TilemapOp } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import type { UI } from "../ui/ui.js";
 import type { LayoutSync } from "./layout.js";
-import { SEL } from "../selectors.js";
+import { SEL, UNVERIFIED_SEL } from "../selectors.js";
 import { clickMenuPath, getActiveDoc } from "../editor.js";
-import { drivingEditor, every, h, isShown, log, quiet, sleep, synthClick } from "../dom.js";
+import { drivingEditor, every, h, isShown, log, quiet, sleep, synthClick, synthKey } from "../dom.js";
 import { propsSubject } from "./propsLock.js";
 import { health } from "../health.js";
+import { planIvars, sameIvar } from "./ivarPlan.js";
+import { ReplayQueue } from "./replayQueue.js";
+import { deleteThroughSelection } from "./instanceDelete.js";
+import { getSdk, type SdkWorldInstance } from "../sdk.js";
+// UNVERIFIED_UI: new dialog routes are isolated here and in docs/UNVERIFIED-UI.md.
+import { UnverifiedComponentsReplay } from "./experimental/componentsReplay.js";
+import type { EditorAccess } from "./experimental/editorAccess.js";
+import { UnverifiedTilemapReplay } from "./experimental/tilemapReplay.js";
+
+type ReplayOp = PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | Extract<InstanceOp, { k: "inst.delete" | "inst.layer" }>;
 
 /** Rows synced another way (transforms) or that change the project's structure. */
 const SKIP_ROWS: Record<string, Set<string>> = {
   "object type properties": new Set(["Name", "Plugin"]),
-  common: new Set(["Position", "X", "Y", "Z", "Size", "Width", "Height", "Angle", "Rotation", "Opacity", "UID", "Z index"]),
+  common: new Set(["Position", "X", "Y", "Z", "Size", "Width", "Height", "Angle", "Rotation", "Opacity", "UID", "Z index", "Layer"]),
 };
 /** The plugin's own properties sync through the SDK already (layout.ts syncSelectedProps). */
 const SKIP_SECTIONS = new Set(["properties"]);
@@ -97,15 +107,15 @@ function setControl(c: Element, v: string | boolean): boolean {
 /** Read an instance variables dialog's table. */
 function readIvars(d: Element): IvarDef[] {
   return [...d.querySelectorAll(SEL.ivarRows)].map((r) => ({
-    name: r.querySelector("[columnname=name]")?.textContent?.trim() ?? "",
-    type: r.querySelector("[columnname=type]")?.textContent?.trim() ?? "",
-    initial: r.querySelector("[columnname=initial-value]")?.textContent?.trim() ?? "",
-    show: !!r.querySelector("[columnname=show] ui-icon"),
-    description: r.querySelector("[columnname=description]")?.textContent?.trim() ?? "",
+    name: r.querySelector(SEL.ivarCellName)?.textContent?.trim() ?? "",
+    type: r.querySelector(SEL.ivarCellType)?.textContent?.trim() ?? "",
+    initial: r.querySelector(SEL.ivarCellInitial)?.textContent?.trim() ?? "",
+    show: !!r.querySelector(SEL.ivarCellShow),
+    description: r.querySelector(SEL.ivarCellDescription)?.textContent?.trim() ?? "",
   }));
 }
 
-const sameDef = (a: IvarDef, b: IvarDef) => a.name === b.name && a.type === b.type && a.initial === b.initial && a.show === b.show && a.description === b.description;
+const sameDefs = (a: IvarDef[], b: IvarDef[]) => a.length === b.length && b.every((d) => a.some((x) => sameIvar(x, d)));
 
 /** Wait for an element to appear (dialogs open a moment after the click). */
 async function waitFor(sel: string, ms = 1500): Promise<Element | null> {
@@ -136,19 +146,35 @@ async function contextMenu(el: Element, item: string): Promise<boolean> {
 }
 
 export class PropsReplay {
-  private queue: { op: PropsSetOp | IvarsOp; who: string }[] = [];
+  private queue = new ReplayQueue<{ op: ReplayOp; who: string }>();
   private running = false;
+  private suspended = false;
   /** instance variables dialog the local user has open: object type + defs when it opened */
-  private ivarsOpen: { objectType: string; defs: IvarDef[]; latest?: IvarDef[] } | null = null;
+  private ivarsOpen: { objectType: string; dialog: Element; defs: IvarDef[]; latest: IvarDef[]; renames: IvarRename[] } | null = null;
+  private ivarEdit: { dialog: Element; name: string; input: HTMLInputElement } | null = null;
+  private generation = 0;
+  private bannerText = "";
   private openedBar = false;
   private hideStyle: HTMLStyleElement | null = null;
   private lastPointer = 0;
+  private components: UnverifiedComponentsReplay;
+  private tilemaps: UnverifiedTilemapReplay;
 
   constructor(
     private client: CollabClient,
     private ui: UI,
     private layout: LayoutSync,
   ) {
+    const access: EditorAccess = {
+      replaying: () => this.running || this.suspended,
+      idle: () => !this.running && !this.suspended && !this.busy(),
+      selectObjectType: (name) => this.selectObjectType(name),
+      selectInstance: (uid) => this.selectInstance(uid),
+      instancesBar: () => this.instancesBar(),
+      setLayer: (uid, layout, layer) => this.applyLayer({ k: "inst.layer", gid: this.layout.gidOf(uid), layout, layer }),
+    };
+    this.components = new UnverifiedComponentsReplay(client, access);
+    this.tilemaps = new UnverifiedTilemapReplay(client, ui, layout, access);
     document.addEventListener(
       "change",
       (e) => {
@@ -156,19 +182,44 @@ export class PropsReplay {
       },
       true,
     );
-    for (const t of ["pointerdown", "pointerup", "keydown"]) document.addEventListener(t, () => (this.lastPointer = performance.now()), { capture: true, passive: true });
+    for (const t of ["pointerdown", "pointerup", "keydown"]) document.addEventListener(t, (e) => {
+      if (e.isTrusted) this.lastPointer = performance.now();
+    }, { capture: true, passive: true });
     client.on("op", (op, sid) => {
-      if ((op.k !== "props.set" && op.k !== "type.ivars") || sid === client.sessionId) return;
-      this.queue.push({ op: op as PropsSetOp | IvarsOp, who: client.members.get(sid)?.user.name ?? "A collaborator" });
+      if ((op.k !== "props.set" && op.k !== "type.ivars" && op.k !== "type.components" && op.k !== "inst.tilemap") || sid === client.sessionId) return;
+      const copy = op.k === "type.ivars" ? { ...op, defs: op.defs.map((d) => ({ ...d })), renames: op.renames?.map((r) => ({ ...r })) }
+        : op.k === "type.components" ? { ...op, defs: op.defs.map((d) => ({ ...d })) } : op;
+      this.queue.push({ op: copy, who: client.members.get(sid)?.user.name ?? "A collaborator" });
       quiet(this.flush());
     });
+    layout.onRemoteDelete = (layout, gid, who) => {
+      this.queue.push({ op: { k: "inst.delete", layout, gid }, who });
+      quiet(this.flush());
+    };
+    layout.onRemoteLayer = (layout, gid, layer, who) => {
+      this.queue.push({ op: { k: "inst.layer", layout, gid, layer }, who });
+      quiet(this.flush());
+    };
     every(300, () => quiet(this.flush()));
     every(250, () => this.watchIvarsDialog());
+    every(250, () => this.components.capture());
+    every(500, () => this.tilemaps.capture());
+    // Capture the final table even when the user edits and closes between timer ticks. Detached
+    // dialogs retain their rows, so closing cannot discard the last committed edit.
+    const dialogs = `${SEL.ivarsDialog}, ${SEL.ivarEditDialog}, ${UNVERIFIED_SEL.behaviorsDialog}, ${UNVERIFIED_SEL.effectsDialog}`;
+    new MutationObserver((records) => {
+      if (records.some((r) => (r.target instanceof Element && r.target.closest(dialogs)) ||
+        [...r.addedNodes, ...r.removedNodes].some((n) => n instanceof Element && (n.matches(dialogs) || n.querySelector(dialogs)))))
+        { this.watchIvarsDialog(); this.components.capture(); }
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    document.addEventListener("focusin", (e) => {
+      if (e.isTrusted && (e.target as Element)?.closest?.(dialogs)) this.watchIvarsDialog();
+    }, true);
   }
 
   // ------------------------------------------------------------------ sender
   private onLocalChange(target: Element) {
-    if (!this.client.live || !target.closest?.(SEL.propertiesBar)) return;
+    if (this.running || !this.client.live || !target.closest?.(SEL.propertiesBar)) return;
     const ref = rowRefOf(target);
     const subject = propsSubject();
     const value = controlValue(target);
@@ -193,20 +244,43 @@ export class PropsReplay {
 
   /** The local user opened / closed an instance variables dialog: send the new list if it changed. */
   private watchIvarsDialog() {
-    if (this.running) return; // our own replay
+    if (this.running || this.suspended || !this.client.live) return; // our own replay
     const d = document.querySelector(`${SEL.ivarsDialog}[open]`);
     if (d && isShown(d) && !this.ivarsOpen) {
       const cap = d.querySelector(SEL.dlgCaption)?.textContent?.trim() ?? "";
       const objectType = cap.replace(/\s+instance variables$/i, "") || propsSubject()?.objectType;
-      if (objectType) this.ivarsOpen = { objectType, defs: readIvars(d) };
-    } else if (d && isShown(d) && this.ivarsOpen) {
+      if (objectType) {
+        const defs = readIvars(d);
+        this.ivarsOpen = { objectType, dialog: d, defs, latest: defs, renames: [] };
+      }
+    } else if (d && isShown(d) && this.ivarsOpen && d.querySelector(SEL.ivarTable)) {
       this.ivarsOpen.latest = readIvars(d);
-    } else if (!d && this.ivarsOpen) {
-      const { objectType, defs, latest } = this.ivarsOpen;
+    }
+    const edit = document.querySelector(`${SEL.ivarEditDialog}[open]`);
+    if (edit && !this.ivarEdit && this.ivarsOpen && isShown(edit)) {
+      const input = edit.querySelector(SEL.ivarName) as HTMLInputElement | null;
+      const name = input?.value ?? "";
+      const caption = edit.querySelector(SEL.dlgCaption)?.textContent ?? "";
+      if (input && /^edit\b/i.test(caption.trim()) && readIvars(this.ivarsOpen.dialog).some((x) => x.name === name))
+        this.ivarEdit = { dialog: edit, name, input };
+    } else if (this.ivarEdit && (!edit || edit !== this.ivarEdit.dialog || !isShown(edit))) {
+      const { name, input } = this.ivarEdit;
+      const to = input.value;
+      const defs = this.ivarsOpen ? readIvars(this.ivarsOpen.dialog) : [];
+      if (name !== to && defs.some((x) => x.name === to) && !defs.some((x) => x.name === name))
+        this.ivarsOpen?.renames.push({ from: name, to });
+      this.ivarEdit = null;
+    }
+    if (this.ivarsOpen && (!d || !isShown(d))) {
+      const { objectType, defs, dialog, renames } = this.ivarsOpen;
+      // Some editor releases may dispose the dialog's table on close. Absence of a table is
+      // never evidence that the user deleted all their variables.
+      const latest = dialog.querySelector(SEL.ivarTable) ? readIvars(dialog) : this.ivarsOpen.latest;
       this.ivarsOpen = null;
-      if (latest && (latest.length !== defs.length || latest.some((x, i) => !sameDef(x, defs[i])))) {
+      this.ivarEdit = null;
+      if (renames.length || !sameDefs(defs, latest)) {
         log("type.ivars", objectType, latest);
-        this.client.submit({ k: "type.ivars", objectType, defs: latest });
+        this.client.submit({ k: "type.ivars", objectType, defs: latest, renames });
       }
     }
   }
@@ -217,46 +291,144 @@ export class PropsReplay {
     if (performance.now() - this.lastPointer < 400) return true;
     const a = document.activeElement;
     if (a && a !== document.body && a.closest?.(`${SEL.propertiesBar}, input, textarea, select`)) return true;
-    for (const d of document.querySelectorAll("dialog[open]")) if (isShown(d)) return true;
+    for (const d of document.querySelectorAll(SEL.openDialogs)) if (isShown(d)) return true;
     return false;
   }
 
   private async flush() {
-    if (this.running || !this.queue.length || !health.enabled("layout") || this.busy()) return;
+    if (this.running || this.suspended || !this.client.live || !this.queue.items.length || !health.enabled("layout") || this.busy()) return;
     this.running = true;
     drivingEditor.active = true;
     try {
-      // dialog-based changes first, one at a time and in order (values may depend on them)
-      while (this.queue[0]?.op.k === "type.ivars") {
-        const { op } = this.queue.shift()!;
-        if (!(await this.applyIvars(op as IvarsOp))) log("type.ivars not applied", op);
-      }
+      await this.queue.drain(async ({ op, who }, current) => {
+        if (this.busy()) return "wait";
+        if ((op.k === "type.ivars" || op.k === "type.components") && propsSubject()?.uid !== undefined && !this.instancesBar()) return "wait";
+        if ((op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid) {
+          const doc = getActiveDoc();
+          if (doc?.kind !== "layout" || doc.name !== op.layout || !this.instancesBar()) return "wait";
+          if (op.k === "inst.tilemap" && this.layout.pendingLayouts().includes(op.layout)) return "wait";
+        }
+        const ok = op.k === "type.ivars" ? await this.applyIvars(op, current)
+          : op.k === "type.components" ? await this.components.apply(op, current)
+          : op.k === "inst.tilemap" ? await this.tilemaps.apply(op, current)
+          : op.k === "inst.delete" ? await this.applyDelete(op, who, current)
+          : op.k === "inst.layer" ? this.applyLayer(op) : this.apply(op);
+        if (!ok) console.warn("[CC] settings replay did not apply", op);
+        return ok ? "applied" : "failed";
+      });
     } finally {
       this.running = false;
       drivingEditor.active = false;
+      this.renderPending();
     }
-    if (this.busy()) return;
-    const doc = getActiveDoc();
-    const pending: typeof this.queue = [];
-    for (const item of this.queue.splice(0)) {
-      if (item.op.k !== "props.set") {
-        pending.push(item);
-        continue;
-      }
-      const op = item.op;
-      // instance edits need their layout open (the Instances Bar lists the active layout)
-      if (op.gid && (!doc || doc.kind !== "layout" || doc.name !== op.layout)) {
-        pending.push(item);
-        continue;
-      }
-      // the Instances Bar opens asynchronously the first time: keep the op until it's there
-      if (op.gid && !this.instancesBar()) {
-        pending.push(item);
-        continue;
-      }
-      if (!this.apply(op)) log("props.set not applied", op);
+  }
+
+  private renderPending() {
+    const n = this.queue.items.length;
+    const first = this.queue.items[0];
+    const text = this.queue.paused && first
+      ? `${first.who}'s settings change could not be applied. ${n} change(s) are waiting.`
+      : n ? `${n} settings change(s) are waiting${this.pendingLayouts().length ? `: open ${this.pendingLayouts().join(", ")}` : " until you finish editing"}.` : "";
+    if (text === this.bannerText) return;
+    this.bannerText = text;
+    this.ui.banner("props-pending", text || null, "#FFC53D", this.queue.paused ? { label: "Retry", run: () => {
+      this.queue.paused = false;
+      quiet(this.flush());
+    } } : undefined);
+  }
+
+  pendingLayouts(): string[] {
+    return [...new Set(this.queue.items.flatMap(({ op }) => (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid && op.layout ? [op.layout] : []))];
+  }
+  nextLayout(): string | null {
+    const op = this.queue.items[0]?.op;
+    return op && (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid ? op.layout : null;
+  }
+  get pending(): number { return this.queue.items.length + (this.running ? 1 : 0); }
+  get blocked(): boolean { return this.queue.paused; }
+  flushLocal() { this.watchIvarsDialog(); this.components.capture(); this.tilemaps.capture(); }
+  async suspendForProject() {
+    this.suspended = true;
+    this.queue.clear(); // cancel an in-flight replay, allowing its finally block to close its UI
+    while (this.running) await sleep(30);
+    this.resetProject();
+  }
+  resume() { this.suspended = false; }
+  resetProject() {
+    this.generation++;
+    this.queue.clear();
+    this.ivarsOpen = null;
+    this.ivarEdit = null;
+    this.components.reset();
+    this.tilemaps.reset();
+    this.renderPending();
+  }
+
+  private applyLayer(op: Extract<InstanceOp, { k: "inst.layer" }>): boolean {
+    const sdk = getSdk();
+    const uid = this.layout.uidOf(op.gid);
+    if (!sdk || uid === null) return false;
+    const inst = sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null;
+    if (!inst) return true; // deleted since this move was queued
+    if (inst.GetLayout()?.GetName() !== op.layout) return false;
+    if (inst.GetLayer?.()?.GetName() === op.layer) {
+      this.layout.noteLayerApplied(uid, op.layer);
+      return true;
     }
-    this.queue = pending;
+    const before = propsSubject();
+    try {
+      if (!this.selectInstance(uid) || propsSubject()?.uid !== uid) return false;
+      const row = [...document.querySelectorAll(`${SEL.propertiesBar} ${SEL.propRow}`)].find((r) => {
+        const ref = rowRefOf(r);
+        return ref?.section.toLowerCase() === "common" && ref.label === "Layer";
+      });
+      const control = row?.querySelector(SEL.propControl);
+      if (!(control instanceof HTMLSelectElement)) return false;
+      // Share names, not option indexes: layer order can differ on an older copy.
+      const option = [...control.options].find((o) => {
+        const text = o.textContent?.trim() ?? "";
+        return text === op.layer || text.replace(/^\d+\s*:\s*/, "") === op.layer || o.value === op.layer;
+      });
+      if (!option || !setControl(control, option.value) || inst.GetLayer?.()?.GetName() !== op.layer) return false;
+      this.layout.noteLayerApplied(uid, op.layer);
+      return true;
+    } finally {
+      if (before?.uid !== undefined) this.selectInstance(before.uid);
+      else if (before) this.selectObjectType(before.objectType);
+    }
+  }
+
+  private async applyDelete(op: Extract<InstanceOp, { k: "inst.delete" }>, who: string, current: () => boolean) {
+    const sdk = getSdk();
+    const uid = this.layout.uidOf(op.gid);
+    const bar = this.instancesBar();
+    if (!sdk || uid === null || !bar) return false;
+    const before = propsSubject();
+    const generation = this.generation;
+    let deleted = false;
+    try {
+      deleted = await deleteThroughSelection(uid, op.layout, {
+        find: (id) => {
+          if (!current()) throw new Error("project changed");
+          const inst = sdk.project.GetInstanceByUID(id) as SdkWorldInstance | null;
+          return inst ? { uid: inst.GetUID(), layout: inst.GetLayout()?.GetName() ?? "", objectType: inst.GetObjectType().GetName() } : null;
+        },
+        select: (id) => this.selectInstance(id),
+        selected: propsSubject,
+        erase: () => synthKey(bar, "Delete", "Delete", 46),
+        wait: () => sleep(50),
+      });
+    } finally {
+      if (generation === this.generation) {
+        if (before?.uid !== undefined && sdk.project.GetInstanceByUID(before.uid)) this.selectInstance(before.uid);
+        else if (before) this.selectObjectType(before.objectType);
+      }
+    }
+    if (!current()) return true;
+    if (!deleted) this.ui.toast(`${who}'s deletion in "${op.layout}" could not be applied here. The object is marked: select it and press Delete.`, "#FFC53D", 7000);
+    // A failed real delete deliberately resolves to D13's visible marker fallback. Don't block
+    // subsequent settings forever, or repeatedly issue Delete to a changed selection.
+    return true;
   }
 
   /** Select the target, set the row, restore the user's selection: all in this task (no flicker). */
@@ -270,7 +442,7 @@ export class PropsReplay {
         if (propsSubject()?.uid !== uid) return false;
       } else if (!this.selectObjectType(op.objectType) || propsSubject()?.objectType !== op.objectType) return false;
       const row = findRow(op);
-      const control = row?.querySelector("ui-propvalue input, ui-propvalue select, ui-propvalue textarea");
+      const control = row?.querySelector(SEL.propControl);
       ok = !!control && setControl(control, op.value);
     } finally {
       // put the user's own selection back
@@ -281,76 +453,95 @@ export class PropsReplay {
   }
 
   /** Make the object type's instance variables match `op.defs`, through its dialog (kept invisible). */
-  private async applyIvars(op: IvarsOp): Promise<boolean> {
+  private async applyIvars(op: IvarsOp, current: () => boolean): Promise<boolean> {
     const before = propsSubject();
-    const hide = h("style", {}, `${SEL.ivarsDialog}, ${SEL.ivarEditDialog}, ui-menu { opacity: 0 !important; }`);
+    const focus = document.activeElement as HTMLElement | null;
+    const generation = this.generation;
+    const hide = h("style", {}, `${SEL.ivarsDialog}, ${SEL.ivarEditDialog}, ${SEL.menuItem} { opacity: 0 !important; }`);
     document.head.append(hide);
+    let d: Element | null = null;
     try {
-      if (!this.selectObjectType(op.objectType)) return false;
+      // We must also be able to restore an instance selection after the asynchronous dialog.
+      if (before?.uid !== undefined && !this.instancesBar()) return false;
+      if (!current() || !this.selectObjectType(op.objectType) || propsSubject()?.objectType !== op.objectType) return false;
       const link = document.querySelector(`${SEL.propertiesBar} ${SEL.ivarsLink}`) as HTMLElement | null;
       if (!link) return false;
       link.click();
-      const d = await waitFor(`${SEL.ivarsDialog}[open]`);
-      if (!d) return false;
+      d = await waitFor(`${SEL.ivarsDialog}[open]`);
+      if (!d || !current()) return false;
+      const dialog = d;
       const rowOf = (name: string) =>
-        [...d.querySelectorAll(SEL.ivarRows)].find((r) => r.querySelector("[columnname=name]")?.textContent?.trim() === name)?.querySelector("[columnname=name]") ?? null;
+        [...dialog.querySelectorAll(SEL.ivarRows)].find((r) => r.querySelector(SEL.ivarCellName)?.textContent?.trim() === name)?.querySelector(SEL.ivarCellName) ?? null;
       const fill = async (def: IvarDef) => {
         const e = await waitFor(`${SEL.ivarEditDialog}[open]`);
-        if (!e) return false;
+        if (!e || !current()) return false;
         const set = (sel: string, v: string | boolean) => {
           const el = e.querySelector(sel) as HTMLInputElement | HTMLSelectElement | null;
-          if (!el) return;
+          if (!el) return false;
           if (el instanceof HTMLInputElement && el.type === "checkbox") {
-            if (el.checked !== !!v) el.click();
-            return;
+            const checked = typeof v === "boolean" ? v : /^(true|1)$/i.test(v);
+            if (el.checked !== checked) el.click();
+            return el.checked === checked;
           }
+          if (el instanceof HTMLSelectElement && ![...el.options].some((o) => o.value === String(v))) return false;
           el.value = String(v);
           el.dispatchEvent(new Event("input", { bubbles: true }));
           el.dispatchEvent(new Event("change", { bubbles: true }));
+          return true;
         };
-        set(SEL.ivarType, def.type.toLowerCase());
-        set(SEL.ivarName, def.name);
-        set(SEL.ivarInitial, def.initial);
-        set(SEL.ivarDesc, def.description);
-        set(SEL.ivarShow, def.show);
-        const ok = [...e.querySelectorAll("button")].find((b) => b.textContent?.trim() === "OK") as HTMLElement | undefined;
+        if (!set(SEL.ivarType, def.type.toLowerCase()) || !set(SEL.ivarName, def.name) || !set(SEL.ivarInitial, def.initial) ||
+          !set(SEL.ivarDesc, def.description) || !set(SEL.ivarShow, def.show)) return false;
+        const ok = [...e.querySelectorAll(SEL.dialogButton)].find((b) => b.textContent?.trim() === "OK") as HTMLElement | undefined;
         ok?.click();
         for (let i = 0; i < 40 && document.querySelector(`${SEL.ivarEditDialog}[open]`); i++) await sleep(30);
-        return !!ok;
+        return !!ok && current() && !document.querySelector(`${SEL.ivarEditDialog}[open]`);
       };
-      const want = op.defs;
-      let have = readIvars(d);
-      const removed = have.filter((x) => !want.some((w) => w.name === x.name));
-      const added = want.filter((w) => !have.some((x) => x.name === w.name));
-      // a single rename: edit it (keeps every instance's value) instead of delete + add
-      if (removed.length === 1 && added.length === 1) {
-        const cell = rowOf(removed[0].name);
-        if (cell && (await contextMenu(cell, "Edit"))) await fill(added[0]);
-      } else {
-        for (const x of removed) {
-          const cell = rowOf(x.name);
-          if (cell && (await contextMenu(cell, "Delete"))) await sleep(150);
-        }
-        for (const w of added) {
-          (d.querySelector(SEL.ivarsAdd) as HTMLElement | null)?.click();
-          await fill(w);
-        }
+      const plan = planIvars(readIvars(d), op.defs, op.renames);
+      const edit = async (name: string, def: IvarDef) => {
+        const cell = rowOf(name);
+        if (!current() || !cell || !(await contextMenu(cell, "Edit")) || !current() || !(await fill(def))) return false;
+        return readIvars(dialog).some((x) => sameIvar(x, def));
+      };
+      for (const rename of plan.rename) {
+        if (!(await edit(rename.from, rename.def))) return false;
+        // A retry must resume after verified renames, especially when names were swapped through
+        // a temporary name and the final definition list happens to look unchanged.
+        const i = op.renames?.findIndex((r) => r.from === rename.from && r.to === rename.def.name) ?? -1;
+        if (i >= 0) op.renames!.splice(i, 1);
       }
-      have = readIvars(d);
-      for (const w of want) {
-        const x = have.find((y) => y.name === w.name);
-        if (x && !sameDef(x, w)) {
-          const cell = rowOf(w.name);
-          if (cell && (await contextMenu(cell, "Edit"))) await fill(w);
-        }
+      for (const x of plan.remove) {
+        const cell = rowOf(x.name);
+        if (!current() || !cell || !(await contextMenu(cell, "Delete"))) return false;
+        await sleep(150);
+        // A confirmation or a changed editor must not be treated as success.
+        if (!current() || rowOf(x.name)) return false;
       }
-      (d.querySelector(SEL.dialogClose) as HTMLElement | null)?.click();
-      for (let i = 0; i < 40 && document.querySelector(`${SEL.ivarsDialog}[open]`); i++) await sleep(30);
-      return true;
+      for (const w of plan.add) {
+        if (!current()) return false;
+        const add = d.querySelector(SEL.ivarsAdd) as HTMLElement | null;
+        if (!add) return false;
+        add.click();
+        if (!(await fill(w)) || !readIvars(d).some((x) => sameIvar(x, w))) return false;
+      }
+      for (const w of plan.edit) if (!(await edit(w.name, w))) return false;
+      return current() && sameDefs(readIvars(d), op.defs);
     } finally {
+      // Close only dialogs we opened; cleanup runs on failures too, before removing invisibility.
+      if (generation === this.generation) {
+        const e = document.querySelector(`${SEL.ivarEditDialog}[open]`);
+        if (e && d) {
+          const cancel = [...e.querySelectorAll(SEL.dialogButton)].find((b) => /^cancel$/i.test(b.textContent?.trim() ?? "")) as HTMLElement | undefined;
+          cancel?.click();
+        }
+        (d?.querySelector(SEL.dialogClose) as HTMLElement | null)?.click();
+        for (let i = 0; i < 40 && d?.isConnected && d.hasAttribute("open"); i++) await sleep(30);
+      }
       hide.remove();
-      if (before?.uid !== undefined) this.selectInstance(before.uid);
-      else if (before) this.selectObjectType(before.objectType);
+      if (generation === this.generation) {
+        if (before?.uid !== undefined) this.selectInstance(before.uid);
+        else if (before) this.selectObjectType(before.objectType);
+        if (focus?.isConnected) focus.focus({ preventScroll: true });
+      }
     }
   }
 

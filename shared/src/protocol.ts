@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.1";
+export const CORE_VERSION = "0.3.2";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -118,6 +118,7 @@ export type EventOp =
 
 export type InstanceOp =
   | { k: "inst.transform"; layout: string; gid: string; t: Partial<Transform> }
+  | { k: "inst.layer"; layout: string; gid: string; layer: string }
   | { k: "inst.props"; layout: string; gid: string; props: Record<string, unknown> }
   | { k: "inst.create"; layout: string; layer: string; gid: string; objectType: string; t: Transform; props?: Record<string, unknown> }
   | { k: "inst.delete"; layout: string; gid: string }
@@ -161,9 +162,29 @@ export interface IvarsOp {
   k: "type.ivars";
   objectType: string;
   defs: IvarDef[];
+  /** Observed, committed name edits, in order. Never infer these from a list diff. */
+  renames?: IvarRename[];
+}
+export interface IvarRename { from: string; to: string }
+
+/** UNVERIFIED_UI: ordered behavior/effect definitions captured from their editor dialogs. */
+export interface ComponentDef { name: string; addon: string }
+export interface ComponentsOp {
+  k: "type.components";
+  objectType: string;
+  kind: "behavior" | "effect";
+  defs: ComponentDef[];
+}
+/** UNVERIFIED_UI: opaque single-instance tilemap clipboard, never arbitrary script/code. */
+export interface TilemapOp {
+  k: "inst.tilemap";
+  objectType: string;
+  layout: string;
+  gid: string;
+  clipboard: string;
 }
 
-export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp;
+export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp;
 
 export interface MemberState {
   sessionId: string;
@@ -266,6 +287,19 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
     case "op": {
       const op = m.op as Record<string, unknown> | undefined;
       if (!str(m.clientOpId) || !num(m.baseSeq) || !op || !str(op.k)) return null;
+      if (op.k === "type.components") {
+        if (!str(op.objectType) || !["behavior", "effect"].includes(String(op.kind)) || !Array.isArray(op.defs) || op.defs.length > 128) return null;
+        const names = new Set<string>();
+        for (const rawDef of op.defs) {
+          if (!rawDef || typeof rawDef !== "object") return null;
+          const d = rawDef as Record<string, unknown>;
+          if (!str(d.name) || !str(d.addon) || !(d.name as string).trim() || !(d.addon as string).trim() ||
+            (d.name as string).length > 160 || (d.addon as string).length > 160 || names.has(d.name as string)) return null;
+          names.add(d.name as string);
+        }
+      }
+      if (op.k === "inst.tilemap" && (!str(op.objectType) || !str(op.layout) || !str(op.gid) || !str(op.clipboard) ||
+        (op.clipboard as string).length > 2_000_000)) return null;
       return m as unknown as ClientMsg;
     }
     case "lock.acquire":

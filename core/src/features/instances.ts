@@ -18,6 +18,7 @@ const KEYS = ["x", "y", "w", "h", "angle", "opacity"] as const;
 
 export interface ReconcilePlan {
   move: { uid: number; t: Partial<Transform> }[];
+  layers: { uid: number; layer: string }[];
   create: SnapshotInst[];
   remove: number[];
 }
@@ -78,6 +79,7 @@ export class InstanceTracker {
         continue;
       }
       const changed: Partial<Transform> = {};
+      if (c.layer !== prev.layer) ops.push({ k: "inst.layer", layout, gid: this.gidOf(c.uid), layer: c.layer });
       for (const k of KEYS) if (Math.abs((c.t[k] ?? 0) - (prev.t[k] ?? 0)) > 1e-6) changed[k] = c.t[k];
       if (Object.keys(changed).length) ops.push({ k: "inst.transform", layout, gid: this.gidOf(c.uid), t: changed });
     }
@@ -101,10 +103,23 @@ export class InstanceTracker {
     if (this.baselined.has(inst.layout)) this.snap.set(inst.uid, inst);
   }
 
+  /** UNVERIFIED_UI tilemap replacement: retain collaboration identity across Construct's new UID. */
+  replace(gid: string, oldUid: number, inst: TrackedInst): void {
+    this.snap.delete(oldUid);
+    this.pendingDeletes.delete(oldUid);
+    this.unmap(oldUid);
+    this.adopt(gid, inst);
+  }
+
   /** A remote transform was applied: update the snapshot so it isn't echoed back. */
   noteApplied(uid: number, t: Partial<Transform>): void {
     const prev = this.snap.get(uid);
     if (prev) this.snap.set(uid, { ...prev, t: { ...prev.t, ...t } });
+  }
+
+  noteLayerApplied(uid: number, layer: string): void {
+    const prev = this.snap.get(uid);
+    if (prev) this.snap.set(uid, { ...prev, layer });
   }
 
   /** Order-independent fingerprint of a layout's instances (gid, type, layer, rounded transform). */
@@ -124,7 +139,7 @@ export class InstanceTracker {
    * doesn't have (we can't delete through the SDK, D13).
    */
   reconcile(current: TrackedInst[], snapshot: SnapshotInst[]): ReconcilePlan {
-    const plan: ReconcilePlan = { move: [], create: [], remove: [] };
+    const plan: ReconcilePlan = { move: [], layers: [], create: [], remove: [] };
     const byUid = new Map(current.map((c) => [c.uid, c]));
     const wanted = new Set<number>();
     for (const s of snapshot) {
@@ -135,6 +150,7 @@ export class InstanceTracker {
         continue;
       }
       wanted.add(mine.uid);
+      if (mine.layer !== s.layer) plan.layers.push({ uid: mine.uid, layer: s.layer });
       const diff: Partial<Transform> = {};
       for (const k of KEYS) if (s.t[k] !== undefined && round(s.t[k]!) !== round(mine.t[k] ?? 0)) diff[k] = s.t[k];
       if (Object.keys(diff).length) plan.move.push({ uid: mine.uid, t: diff });

@@ -14,6 +14,7 @@ import type { UI } from "../ui/ui.js";
 import type { AppTransport } from "../transport.js";
 import type { EventSheetSync } from "./eventsheet.js";
 import type { LayoutSync } from "./layout.js";
+import type { PropsReplay } from "./propsReplay.js";
 import { app } from "../app.js";
 import { SEL } from "../selectors.js";
 import { clickMenuPath, getDocTabs, getProjectFiles, getProjectName } from "../editor.js";
@@ -79,6 +80,7 @@ export class ProjectShare {
     private events: EventSheetSync,
     private layout: LayoutSync,
     private installAddon: () => void,
+    private propsReplay: PropsReplay,
   ) {
     client.on("project", (info) => this.onProject(info));
     client.on("project.missing", () => {
@@ -271,6 +273,8 @@ export class ProjectShare {
     try {
       this.events.flushLocal();
       this.layout.flushLocal();
+      this.propsReplay.flushLocal();
+      await this.propsReplay.suspendForProject();
       await sleep(300);
       // Close what's open first (the user agreed in our prompt), so the download is the only
       // project. Construct closes without asking (verified r506.4); if it does ask, the user answers.
@@ -309,10 +313,12 @@ export class ProjectShare {
       // Start clean on the new project, then ask the room for every change made since the capture.
       this.events.resetProject();
       this.layout.resetProject();
+      this.propsReplay.resetProject();
       this.client.rejoinFrom(info.seq);
       this.ui.toast(`You're on ${info.by}'s project "${info.name}".`, "#46A758");
     } finally {
       this.opening = false;
+      this.propsReplay.resume();
     }
   }
 

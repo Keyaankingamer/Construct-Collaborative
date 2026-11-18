@@ -319,3 +319,9 @@ ui-pane.eventSheetViewPane#eventSheetView<N>
 - Roblox Studio Team Create: the UX reference (coloured selection boxes, collaborator list, per-script editing indicators).
 - Official Addon SDK: https://github.com/Scirra/Construct-Addon-SDK, docs at https://www.construct.net/en/make-games/manuals/addon-sdk
 - Chrome Local Network Access: https://developer.chrome.com/blog/local-network-access
+
+## Round 3 continuation: verification boundary (2026-11-18)
+- **Previously verified (r506.4):** Instances Bar selection updates the properties bar synchronously; Tags replay and adding a variable worked in two copies (previous session).
+- **Assumed, not live-verified:** a synthetic Delete key targeted at the Instances Bar removes its selected layout instance. The new adapter validates UID/layout/type and selection first and checks SDK disappearance afterwards; an ignored key retains the existing red marker. No mouse event is dispatched to the layout view.
+- **Unverified:** name-edit capture and final-table reconciliation for variable rename/edit/delete; layer changes; behaviors/effects add/remove; tilemap clipboard replacement. Pure logic/adapter tests are not evidence of Construct UI behavior.
+- **This session's live-test blockers:** sandbox rejects localhost CDP with EACCES; desktop control failed to attach to the test app. No new Construct internals were verified live.

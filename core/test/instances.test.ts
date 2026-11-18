@@ -36,6 +36,21 @@ describe("InstanceTracker", () => {
     expect(t.scan("L1", [inst(1)])).toEqual([{ k: "inst.delete", layout: "L1", gid: "uid:2" }]);
   });
 
+  it("reports layer moves even without a transform or properties-panel change", () => {
+    const t = new InstanceTracker("me");
+    t.scan("L1", [inst(1)]);
+    expect(t.scan("L1", [{ ...inst(1), layer: "Foreground" }])).toEqual([
+      { k: "inst.layer", layout: "L1", gid: "uid:1", layer: "Foreground" },
+    ]);
+  });
+
+  it("does not echo a remotely applied layer change", () => {
+    const t = new InstanceTracker("me");
+    t.scan("L1", [inst(1)]);
+    t.noteLayerApplied(1, "Foreground");
+    expect(t.scan("L1", [{ ...inst(1), layer: "Foreground" }])).toEqual([]);
+  });
+
   it("does not echo instances created for a collaborator", () => {
     const t = new InstanceTracker("me");
     t.scan("L1", [inst(1)]);
@@ -76,6 +91,14 @@ describe("InstanceTracker", () => {
 });
 
 describe("InstanceTracker digest + reconcile (D17)", () => {
+  it("repairs layer-only drift on an existing instance", () => {
+    const t = new InstanceTracker("me");
+    t.scan("L1", [inst(1)]);
+    const plan = t.reconcile([inst(1)], [{ ...t.snapshotOf(inst(1)), layer: "Foreground" }]);
+    expect(plan.layers).toEqual([{ uid: 1, layer: "Foreground" }]);
+    expect(plan.create).toEqual([]);
+    expect(plan.move).toEqual([]);
+  });
   it("digest ignores order and tiny float noise", () => {
     const t = new InstanceTracker("me");
     const a = t.digest([inst(1, 0), inst(2, 5)]);

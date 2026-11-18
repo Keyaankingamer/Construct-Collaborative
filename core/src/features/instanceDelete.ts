@@ -1,0 +1,27 @@
+// Delete only a verified single selection, and report success only after the SDK confirms the
+// instance is gone. The adapter sends keys to the Instances Bar, never mouse events to a canvas.
+export interface DeleteTarget { uid: number; layout: string; objectType: string }
+export interface DeleteAdapter {
+  find(uid: number): DeleteTarget | null;
+  select(uid: number): boolean;
+  selected(): { uid?: number; objectType: string } | null;
+  erase(): void;
+  wait(): Promise<void>;
+}
+
+export async function deleteThroughSelection(uid: number, layout: string, adapter: DeleteAdapter): Promise<boolean> {
+  try {
+    const target = adapter.find(uid);
+    if (!target) return true; // idempotent: already deleted
+    if (target.uid !== uid || target.layout !== layout || !adapter.select(uid)) return false;
+    const selected = adapter.selected();
+    if (selected?.uid !== uid || selected.objectType !== target.objectType) return false;
+    const check = adapter.find(uid);
+    if (check?.layout !== layout || check.objectType !== target.objectType) return false;
+    adapter.erase();
+    for (let i = 0; i < 5 && adapter.find(uid); i++) await adapter.wait();
+    return !adapter.find(uid);
+  } catch {
+    return false;
+  }
+}
