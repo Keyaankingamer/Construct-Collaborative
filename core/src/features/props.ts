@@ -10,9 +10,9 @@
 /** Properties-bar labels that are handled elsewhere (transform sync) or are read-only. */
 const SKIP = new Set(["name", "uid", "layer", "position", "size", "angle", "opacity", "origin", "z elevation", "plugin", "global", "help", "instance variables", "behaviors", "effects", "properties", "common"]);
 
-export function candidateIds(label: string): string[] {
+export function candidateIds(label: string, skip = true): string[] {
   const l = label.trim();
-  if (!l || SKIP.has(l.toLowerCase())) return [];
+  if (!l || (skip && SKIP.has(l.toLowerCase()))) return [];
   const kebab = l
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -79,10 +79,10 @@ export function writeProps(inst: PropInstance, props: Record<string, unknown>, m
 }
 
 /** Discover which candidate IDs this instance answers to. */
-export function discoverIds(inst: PropInstance, labels: string[]): string[] {
+export function discoverIds(inst: PropInstance, labels: string[], skip = true): string[] {
   const found: string[] = [];
   for (const label of labels)
-    for (const id of candidateIds(label)) {
+    for (const id of candidateIds(label, skip)) {
       try {
         if (inst.GetPropertyValue?.(id) !== undefined) {
           found.push(id);

@@ -88,6 +88,8 @@ export const CSS = /* css */ `
 /* ---------- event sheet overlays ---------- */
 .cc-rowsel { position: absolute; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 11%, transparent); pointer-events: none; }
 .cc-rowsel .cc-seltag { left: auto; right: 2px; top: 1px; font-size: 10px; opacity: .9; }
+.cc-propslock { position: fixed; pointer-events: none; z-index: 2147483000; border: 2px solid var(--c); border-radius: 4px; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 22%, transparent) 0 8px, color-mix(in srgb, var(--c) 6%, transparent) 8px 16px); }
+.cc-propslock .cc-seltag { position: absolute; left: 8px; top: 8px; right: 8px; white-space: normal; border-radius: 4px; padding: 4px 8px; }
 .cc-evdrag { position: absolute; border: 2px dashed var(--c); border-radius: 3px; background: color-mix(in srgb, var(--c) 10%, transparent); pointer-events: none; }
 .cc-evdrag .cc-seltag { left: -2px; top: -18px; border-radius: 3px 3px 3px 0; }
 .cc-rowlock { position: absolute; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 14%, transparent) 0 6px, transparent 6px 12px); pointer-events: none; }

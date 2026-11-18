@@ -57,6 +57,8 @@ export interface Presence {
   cursor?: Cursor;
   /** quads: per selected instance, [tlx,tly,trx,try,brx,bry,blx,bly] in layout coordinates. */
   selLayout?: { layout: string; uids: number[]; quads?: number[][] } | null;
+  /** Object settings being edited (properties bar / its dialogs): others' properties bar is locked. */
+  editingProps?: { objectType: string; uid: number | null } | null;
   /** Event rows being dragged to a new place in an event sheet (shown to others while it lasts). */
   evDrag?: { sheet: string; paths: Path[] } | null;
   /** Box selection being dragged on a layout (two corners, layout coordinates). */

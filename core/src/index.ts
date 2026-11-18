@@ -9,6 +9,7 @@ import { addonInstallFinished, addonState, promptAddonInstall } from "./addon.js
 import { getActiveDoc, getDocTabs, getEdition, getRelease, installFocusTracking, openDoc } from "./editor.js";
 import { PreviewSync } from "./features/previewSync.js";
 import { ProjectShare } from "./features/projectShare.js";
+import { PropsLock } from "./features/propsLock.js";
 import { SEL, PROBES, VERIFIED_ON } from "./selectors.js";
 import { UI } from "./ui/ui.js";
 import { EventSheetSync } from "./features/eventsheet.js";
@@ -259,6 +260,7 @@ async function main() {
 
   // ---- Preview: sync everything with everyone first (previewSync.ts) ----
   new PreviewSync(client, ui, events, layout);
+  new PropsLock(client, ui);
   if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout, () => quiet(installAddon()));
 
   // ---- document presence (active doc + open tabs) ----

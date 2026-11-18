@@ -379,10 +379,23 @@ export class LayoutSync {
     if (!ops.length && !this.pointerDown && !this.pendingCreates.length) this.checkLayoutDrift(doc.name, list);
   }
 
+  /** Labels of the plugin's own "Properties" section (Text, Font, Size…). Common rows (position,
+   *  size, angle…) are synced as transforms; instance variables, behaviors and effects aren't
+   *  reachable through the SDK (verified r506.4: "invalid property id"). */
   private propertyLabels(): string[] {
     const bar = document.querySelector(SEL.propertiesBar);
     if (!bar) return [];
-    return [...bar.querySelectorAll(SEL.propName)].map((n) => (n.textContent ?? "").trim()).filter(Boolean);
+    const out: string[] = [];
+    let inProps = false;
+    for (const row of bar.querySelectorAll(SEL.propRow)) {
+      if (row.classList.contains("propertyGroup")) {
+        inProps = /^\s*properties\s*$/i.test(row.querySelector(SEL.propName)?.textContent || row.textContent || "");
+        continue;
+      }
+      const label = inProps ? row.querySelector(SEL.propName)?.textContent?.trim() : "";
+      if (label) out.push(label);
+    }
+    return out;
   }
 
   /** Discover property IDs for the selected instance's type, and share its property edits. */
@@ -398,7 +411,7 @@ export class LayoutSync {
     if (lkey !== this.propLabelsKey) {
       this.propLabelsKey = lkey;
       const ids = this.propIds.get(type) ?? new Set<string>();
-      for (const id of discoverIds(inst, labels)) ids.add(id);
+      for (const id of discoverIds(inst, labels, false)) ids.add(id);
       this.propIds.set(type, ids);
     }
     const ids = this.propIds.get(type);
