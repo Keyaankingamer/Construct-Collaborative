@@ -30,6 +30,8 @@ The room is saved on your computer. If you stop hosting (or restart your PC), ho
 ## 3. Join a room (everyone else)
 In the Construct Collab window: **Join a room** → paste the host's address and the password → **Join room**. Construct opens and connects. Your recent addresses are remembered.
 
+**Everyone works on the host's project.** When the host opens a project, you get a prompt: **Download & open** (shows size, a time estimate for big projects, then a progress bar with speed and time left), or **Open project manually** if you already have an identical copy. Your currently open project is closed without saving, so save it first if you need it. While you're in a room you can't open other projects (leave the room to do that). When the host adds or renames layouts, event sheets or object types, you'll be offered the updated project ("Get update").
+
 ## What you'll see
 | Where | What |
 |---|---|
@@ -45,8 +47,8 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 - **Previewing syncs everyone first.** When you press **F5**, the **Preview** button, or choose **Menu → Project → Preview** while in a room, Construct Collab collects everyone's latest changes, applies them (briefly opening sheets that had changes waiting), puts you back where you were, then starts the preview. It takes a second or two; if someone doesn't answer in time you'll see a note.
 - **Out-of-sync sheets fix themselves:** if your copy of a sheet differs from others', the host's copy is sent to everyone within a few seconds. You can also click **Resync this sheet** in the room panel.
 - **Deleting objects in a layout:** Construct doesn't let addons delete objects, so when someone deletes one, it gets a red **✕ Deleted by …** box on your screen. Select it and press **Delete**.
-- **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts doesn't sync live yet.** Others get a banner. The person who made the change should save and share the project, and everyone reloads it.
-- **Events someone else is editing are locked.** While a teammate has the condition/action dialog open on an event, that row is hatched in their colour and you can't click, edit or delete it until they're done.
+- **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts:** when the **host** does it, everyone is offered the updated project automatically. When someone else does it, it can't reach the others: ask the host to make that change.
+- **Rows someone else is editing are locked**: events in the Add condition/action dialogs, and groups, variables, functions and comments being edited. The row is hatched in their colour ("Sam is editing this group") and you can't click, edit or delete it until they're done. When someone drags events to a new place, you see the rows outlined in their colour.
 - **Two people dragging the same object:** the last change wins, and you'll see a note when it happens.
 - **Undo** only undoes your own last change on your own machine. If you undo, others will see the result as a new change.
 - **Saving:** save the project from Construct as usual (to a folder, a file, or a download). Cloud saves that need a Google sign-in may not work inside the app; save to a local folder (synced with Dropbox/OneDrive/Git if you like) instead.
@@ -65,6 +67,8 @@ To run a room on a server or an always-on PC without the app: `npx construct-col
 | "Wrong room password" | Ask the host for the password. |
 | "Can't reach … (timed out)" | Check the host is still hosting (their Construct Collab window says "is live"), that you used an address you can reach (try pinging it), and that their firewall allowed Construct Collab. On Tailscale/Radmin, both computers must be connected. |
 | "Port 47800 is already in use" | Another host is already running on this computer (maybe a second copy of the app, or `npx construct-collab`). Close it or enter another port, and tell teammates to add `:port` to the address. |
-| Layouts or images don't sync | The status card says what's missing: install the addon, or add the Construct Collab object to the project. |
+| Layouts or images don't sync | Make sure everyone is on the host's project (accept the download offer). The status card says if the addon is missing or the Construct Collab object isn't in the project. |
+| "… needs addons you don't have" | The host's project uses addons you haven't installed. Install them (Construct Collab's own addon installs with one click), then download again. |
+| "Your colour is taken" | Someone else in the room already uses it; pick a free one in the Collab window (taken colours are greyed out). |
 | Event sheets look different | Click **Resync this sheet** in the room panel (sends your copy to everyone). |
 | A red "… is turned off" banner | Construct changed something the app relies on. Update Construct Collab. |
