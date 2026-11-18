@@ -205,7 +205,10 @@ export class PropsReplay {
     every(300, () => quiet(this.flush()));
     every(250, () => this.watchIvarsDialog());
     every(250, () => this.components.capture());
-    every(500, () => this.tilemaps.capture());
+    // Tilemap capture is OFF (D34): in r506.4 a selected tilemap copies nothing to the layout
+    // clipboard (live test), so the copy/paste swap can never work and only showed a false
+    // warning. Next route: the Tilemap bar's "Save tilemap to ZIP" / "Load tilemap from TMX".
+    // every(500, () => this.tilemaps.capture());
     // Capture the final table even when the user edits and closes between timer ticks. Detached
     // dialogs retain their rows, so closing cannot discard the last committed edit.
     // Only the `open` attribute (and top-level insertions) are watched: a subtree childList
@@ -364,7 +367,7 @@ export class PropsReplay {
   }
   get pending(): number { return this.queue.items.length + (this.running ? 1 : 0); }
   get blocked(): boolean { return this.queue.paused; }
-  flushLocal() { this.watchIvarsDialog(); this.components.capture(); this.tilemaps.capture(); }
+  flushLocal() { this.watchIvarsDialog(); this.components.capture(); }
   async suspendForProject() {
     this.suspended = true;
     this.queue.clear(); // cancel an in-flight replay, allowing its finally block to close its UI

@@ -81,6 +81,9 @@ export class StructureWatch {
       // The host's app shares an updated copy automatically (project sharing); anyone else's
       // structural change can't reach the room until the host makes it too.
       const byHost = client.members.get(sid)?.role === "host";
+      // A notice that arrives after the host's copy already reached us has nothing left to say.
+      if (byHost && client.project && Date.now() - client.project.at < 15_000) return;
+      if (byHost) this.hostNotices.add(sid);
       this.ui.banner(
         `struct:${sid}`,
         byHost
@@ -90,8 +93,15 @@ export class StructureWatch {
         { label: "Dismiss", run: () => this.ui.banner(`struct:${sid}`, null) },
       );
     });
+    // The host's updated copy has been offered: its own card takes over, so drop "on its way"
+    // notices (one stayed up after the copy was opened, live test).
+    client.on("project", () => {
+      for (const sid of this.hostNotices) this.ui.banner(`struct:${sid}`, null);
+      this.hostNotices.clear();
+    });
     every(2000, () => this.scan());
   }
+  private hostNotices = new Set<string>();
 
   private scan() {
     if (!this.client.live) return;
