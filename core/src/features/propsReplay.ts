@@ -22,10 +22,12 @@ import { planIvars, sameIvar } from "./ivarPlan.js";
 import { ReplayQueue } from "./replayQueue.js";
 import { deleteThroughSelection } from "./instanceDelete.js";
 import { getSdk, type SdkWorldInstance } from "../sdk.js";
+import { clearLayoutSelection, layoutHasSelection } from "../editorInternals.js";
 // UNVERIFIED_UI: new dialog routes are isolated here and in docs/UNVERIFIED-UI.md.
 import { UnverifiedComponentsReplay } from "./experimental/componentsReplay.js";
 import type { EditorAccess } from "./experimental/editorAccess.js";
 import { TilemapSync } from "./tilemaps.js";
+import { mergeTileChanges } from "./tilemapTmx.js";
 import { LayerSync } from "./layers.js";
 import { controlValue, findRow, rowRefOf, setControl, type RowRef } from "./propsRows.js";
 import { clickTreeItem, sameScope, selectScope, settingsScope, skipScopedRow, type ScopeSubject } from "./settingsScope.js";
@@ -138,6 +140,16 @@ export class PropsReplay {
       if ((op.k !== "props.set" && op.k !== "type.ivars" && op.k !== "type.components" && op.k !== "inst.tilemap" && op.k !== "layout.layers") || sid === client.sessionId) return;
       const copy = op.k === "type.ivars" ? { ...op, defs: op.defs.map((d) => ({ ...d })), renames: op.renames?.map((r) => ({ ...r })) }
         : op.k === "type.components" ? { ...op, defs: op.defs.map((d) => ({ ...d })) } : op;
+      // Live tilemap strokes arrive every few hundred ms: changes waiting for the same map load together.
+      const last = this.queue.items[this.queue.items.length - 1];
+      const lastInFlight = this.running && this.queue.items.length === 1;
+      if (copy.k === "inst.tilemap" && last?.op.k === "inst.tilemap" && last.op.gid === copy.gid && !lastInFlight) {
+        const merged = mergeTileChanges(last.op, copy);
+        if (merged) {
+          last.op = merged;
+          return void quiet(this.flush());
+        }
+      }
       this.queue.push({ op: copy, who: client.members.get(sid)?.user.name ?? "A collaborator" });
       quiet(this.flush());
     });
@@ -153,7 +165,7 @@ export class PropsReplay {
     every(250, () => this.watchIvarsDialog());
     every(250, () => this.components.capture());
     // Tilemap painting (D37): exported through the Tilemap bar once the user pauses.
-    every(150, () => this.tilemaps.tick());
+    every(50, () => this.tilemaps.tick());
     // Capture the final table even when the user edits and closes between timer ticks. Detached
     // dialogs retain their rows, so closing cannot discard the last committed edit.
     // Only the `open` attribute (and top-level insertions) are watched: a subtree childList
@@ -273,6 +285,11 @@ export class PropsReplay {
     this.running = true;
     drivingEditor.active = true;
     const restoreScroll = this.keepBarScroll();
+    // Replays select what they change. Someone with nothing selected on the layout keeps nothing
+    // selected (owner: changed tilemaps came out selected). The Properties bar can't tell: it keeps
+    // showing the last object after a deselect, so the restores below put that one back first.
+    const hadSelection = layoutHasSelection();
+    const inputAt = this.lastPointer;
     try {
       await this.queue.drain(async ({ op, who }, current) => {
         if (this.busy()) return "wait";
@@ -305,6 +322,7 @@ export class PropsReplay {
       });
     } finally {
       restoreScroll();
+      if (hadSelection === false && this.lastPointer === inputAt) clearLayoutSelection();
       this.running = false;
       drivingEditor.active = false;
       this.renderPending();

@@ -3,7 +3,7 @@
 import { digestsMatch, textOn, type EventItems, type EventOp, type MemberState, type Path, type SheetDigest, type TypingState } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
-import { debounce, every, h, isShown, isVisible, log, quiet, sleep, Smoother, synthClick, synthCopy, synthKey, synthPaste, throttle } from "../dom.js";
+import { debounce, every, h, isShown, isVisible, log, nextFrame, quiet, sleep, Smoother, synthClick, synthCopy, synthKey, synthPaste, throttle } from "../dom.js";
 import { findSheetPane, getActiveDoc } from "../editor.js";
 import { health } from "../health.js";
 import { avatar } from "../ui/ui.js";
@@ -188,19 +188,62 @@ export class EventSheetSync {
     return items;
   }
 
-  private saveSelection(sheet: string): Path[] {
+  /** The selected rows, by element (rows a remote change moved are found again) and by path. */
+  private saveSelection(sheet: string): { paths: Path[]; els: (Element | null)[] } {
     const st = this.sheets.get(sheet);
-    return st ? selectedPaths(parseContainer(st.root)) : [];
+    if (!st) return { paths: [], els: [] };
+    const tree = parseContainer(st.root);
+    const paths = selectedPaths(tree);
+    return { paths, els: paths.map((p) => nodeAt(tree, p)?.target ?? null) };
   }
-  private restoreSelection(sheet: string, paths: Path[]) {
+  /** Put the user's selection back after we clicked rows: nothing selected stays nothing selected
+   *  (owner: rows a collaborator changed came out selected). Escape doesn't clear an event sheet's
+   *  selection; a click on the sheet's own background does (verified r506.4). */
+  private restoreSelection(sheet: string, saved: { paths: Path[]; els: (Element | null)[] }) {
     const r = this.sheetRoot(sheet);
     if (!r) return;
-    synthKey(r.body, "Escape", "Escape", 27);
+    this.clearSelection(r.body, r.root);
     const tree = parseContainer(r.root);
-    paths.forEach((p, i) => {
-      const n = nodeAt(tree, p);
-      if (n) synthClick(n.target, i ? { ctrlKey: true } : {});
+    const seen = new Set<string>();
+    let first = true;
+    saved.paths.forEach((p, i) => {
+      const el = saved.els[i];
+      // A row that still exists is reselected where it is now (remote inserts shift paths); a row that
+      // was replaced falls back to its old position.
+      const where = (el?.isConnected ? pathOfElement(tree, el) : null) ?? p;
+      const n = nodeAt(tree, where);
+      if (!n || seen.has(where.join())) return;
+      seen.add(where.join());
+      synthClick(n.target, first ? {} : { ctrlKey: true });
+      first = false;
     });
+  }
+  /** After pasting a collaborator's rows: Construct selects pasted rows a few ms after the paste
+   *  (measured r506.4), so put the user's selection back after a frame, and again if it changed. */
+  private async settleSelection(sheet: string, saved: { paths: Path[]; els: (Element | null)[] }) {
+    await nextFrame();
+    await sleep(30);
+    this.restoreSelection(sheet, saved);
+    const root = this.sheetRoot(sheet)?.root;
+    const now = () => [...(root?.querySelectorAll("[selected]") ?? [])];
+    const want = now();
+    await sleep(200);
+    const got = now();
+    if (got.length !== want.length || got.some((e, i) => e !== want[i])) this.restoreSelection(sheet, saved);
+  }
+  /** Deselect every row: a press on the sheet body itself, below the rows (any spot works, verified).
+   *  `always`: press even with nothing selected, to make the sheet Construct's active window. */
+  private clearSelection(body: Element, root: Element, always = false) {
+    if (!always && !root.querySelector("[selected]")) return;
+    const b = body.getBoundingClientRect();
+    const x = b.x + Math.min(200, b.width / 2);
+    const y = Math.min(b.bottom - 4, root.getBoundingClientRect().bottom + 20);
+    const o: PointerEventInit = { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 1, pointerType: "mouse", isPrimary: true, view: window };
+    body.dispatchEvent(new PointerEvent("pointerdown", o));
+    body.dispatchEvent(new MouseEvent("mousedown", o));
+    body.dispatchEvent(new PointerEvent("pointerup", { ...o, buttons: 0 }));
+    body.dispatchEvent(new MouseEvent("mouseup", { ...o, buttons: 0 }));
+    body.dispatchEvent(new MouseEvent("click", { ...o, buttons: 0 }));
   }
 
   // ------------------------------------------------------------------ apply
@@ -235,7 +278,7 @@ export class EventSheetSync {
         } else if (op.k !== "ev.delete" && op.k !== "ev.sheetReplace") flashed.push(op.path);
       }
     } finally {
-      this.restoreSelection(sheet, saved);
+      await this.settleSelection(sheet, saved);
       const st = this.sheets.get(sheet);
       if (st) {
         st.tree = parseContainer(st.root);
@@ -252,6 +295,11 @@ export class EventSheetSync {
   }
 
   private async applyOp(body: Element, root: Element, op: EventOp): Promise<boolean> {
+    // Construct only takes a paste in its active window. If the user last pressed outside the sheet
+    // (e.g. opened it from the Project Bar), pasting into an empty sheet or a whole-sheet resync
+    // failed with "Couldn't apply a change" (live test, 0.3.9). A press on the sheet's background
+    // makes it active (and deselects; each step below selects what it needs).
+    this.clearSelection(body, root, true);
     const tree = () => parseContainer(root);
     const clip = (items: EventItems) => JSON.stringify({ ...CLIP_HEADER, items });
     const select = (n: RowNode | null) => {

@@ -438,3 +438,25 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ That happens when a modal `<dialog>` and its `::backdrop` are `pointer-events: none`: the rest of the page is inert, so nothing but `<html>` is under the mouse. Reproduced by `showModal()` on a click-through dialog, then dispatching `blur` + `focus` on `window`.
 - ✅ An invisible (`opacity: 0`) modal that still takes pointer events is safe: the mouse is over the dialog's contents (or nothing, over the backdrop).
 - ✅ Synthetic `blur` on `window` closes open menus (Construct clears the active window), so don't send it while driving menus.
+
+## Owner round 7 findings (2026-11-19, r506.4, two app copies)
+- ✅ **Exact layout → screen:**
+  - `SDK.UI.ILayoutView.LayoutToClientDevice(x, y)` returns canvas device px. Divided by `devicePixelRatio` plus the `canvas.layoutView` rect, it matched the drawn tilemap corner exactly.
+  - `globalThis.app.R_()` is the active internal layout view (an instance of `globalThis._et`), and `new SDK.UI.ILayoutView(it)` wraps it like Construct does. `GetZoomFactor()` gave 0.9369 / 0.7674 while the status bar showed 94% / 77%.
+  - In a 2D view the internal mapping is `zoom × (x − scroll) + …` and ignores Z: perspective is drawn but not in this mapping.
+- ✅ **Layout selection:**
+  - `app.R_().Cnt()` is the layout view's select tool: `Knt()` = anything selected, `Xrt()` = clear (the Ctrl+D "unselect" shortcut, `layoutView.js`).
+  - The shortcut only reaches the *active* window, so a synthetic Ctrl+D did nothing.
+  - After a real click on empty layout space, or `Xrt()`, the Properties bar **still shows the last object**. The Tilemap bar empties to "Tilemap" and the Instances Bar has nothing selected.
+  - Ctrl+click on the selected Instances Bar item doesn't deselect.
+- ✅ **Event sheet selection:**
+  - Escape doesn't deselect rows.
+  - A pointer press on `ui-body.eventSheetView` itself (any coordinates) deselects them, and makes the sheet Construct's active window.
+  - A synthetic paste is only taken by the active window: after a click in the Project Bar, pasting into the sheet did nothing.
+  - Pasted rows are selected synchronously for a local paste. In a replay the final selection lands ~5 ms after the paste.
+- ✅ **Tilemap export:**
+  - "Save tilemap to ZIP file" took ~1.15 s per export for a 53×30 map with a 352×224 tileset (other runs ~0.2 s).
+  - Exporting while the user is mid-stroke doesn't interrupt painting (a 13-tile stroke landed in full).
+- ✅ **Construct's window focus handler** walks `:hover`'s parents (see "Window focus crash").
+- 🧪 Editor windows: `self.t.ns.F_.qPi()` lists them. **Calling arbitrary methods on them crashed the editor** (a probe), so don't.
+- 📘 Built-in plugins aren't in `SDK.Plugins` (only addons are), so the Tilemap has no API for its tiles.

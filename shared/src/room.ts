@@ -243,6 +243,10 @@ export class RoomCore {
       return [reject(sid, "full", `Room is full (max ${this.opts.maxMembers} collaborators)`)];
 
     const ed = msg.client.edition;
+    // The tier of the people in the room now (another session of this same user doesn't count: it's
+    // being replaced). Not the first joiner's for good: a copy that misread its account while
+    // Construct loaded, then rejoined with the right one, turned the host away (live test, 0.3.9).
+    this.edition = this.members().find((m) => m.user.id !== msg.user.id && m.client.edition !== "unknown")?.client.edition ?? null;
     if (ed === "guest" && !this.opts.allowGuests)
       return [reject(sid, "guest", "Sign in to your Construct 3 account to collaborate (guests can't join).")];
     if (this.opts.requireSameEdition && ed !== "unknown" && this.edition && ed !== this.edition)

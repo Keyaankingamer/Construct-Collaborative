@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
 import { parseClientMsg } from "@cc/shared";
-import { applyTiles, diffTiles, parseTmx, readZipEntry, sameTiles, withTiles } from "../src/features/tilemapTmx.js";
+import { applyTiles, diffTiles, mergeTileChanges, parseTmx, readZipEntry, sameTiles, withTiles } from "../src/features/tilemapTmx.js";
 
 // Shape of Construct r506.4's "Save tilemap to ZIP file" TMX (captured live, trimmed to 4x3).
 const tmx = (csv: string, w = 4, h = 3) => `<?xml version="1.0" encoding="utf-8"?>
@@ -126,5 +126,22 @@ describe("inst.tilemap validation", () => {
     expect(msg({ w: 2, h: 2, tiles: [0, 1, 2, 3], cells: [0, 1] })).toBeNull();
     expect(msg({ w: 2048, h: 2048, tiles: [] })).toBeNull();
     expect(msg({ w: 4, h: 3, cells: [5, 7], clipboard: "x", objectType: "" })).toBeNull();
+  });
+});
+
+describe("queued tile changes (owner round 7)", () => {
+  const base = { w: 3, h: 2, tiles: [0, 0, 0, 0, 0, 0] };
+  it("merges two cell changes, later cells winning", () => {
+    const m = mergeTileChanges({ w: 3, h: 2, cells: [0, 5, 1, 6] }, { w: 3, h: 2, cells: [1, 7, 4, 8] })!;
+    expect(applyTiles(base, m).tiles).toEqual([5, 7, 0, 0, 8, 0]);
+  });
+  it("folds cells into a whole-map change", () => {
+    const m = mergeTileChanges({ w: 3, h: 2, tiles: [1, 1, 1, 1, 1, 1] }, { w: 3, h: 2, cells: [2, 9] })!;
+    expect(m.cells).toBeUndefined();
+    expect(m.tiles).toEqual([1, 1, 9, 1, 1, 1]);
+  });
+  it("a whole-map change replaces what came before; resized maps are not merged", () => {
+    expect(mergeTileChanges({ w: 3, h: 2, cells: [0, 5] }, { w: 3, h: 2, tiles: [2, 2, 2, 2, 2, 2] })!.tiles).toEqual([2, 2, 2, 2, 2, 2]);
+    expect(mergeTileChanges({ w: 3, h: 2, cells: [0, 5] }, { w: 4, h: 2, cells: [0, 6] })).toBeNull();
   });
 });

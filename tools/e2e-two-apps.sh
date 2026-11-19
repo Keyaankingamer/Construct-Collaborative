@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 export PATH="/c/Program Files/nodejs:$PATH"
 EXE=./app/src-tauri/target/debug/construct-collab.exe
 taskkill //F //IM construct-collab.exe >/dev/null 2>&1
-(CC_PROFILE=testA CC_ALLOW_GUESTS=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223 $EXE &)
-(CC_PROFILE=testB WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9224 $EXE &)
+(CC_PROFILE=testA CC_ALLOW_GUESTS=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223 $EXE >/dev/null 2>&1 &)
+(CC_PROFILE=testB WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9224 $EXE >/dev/null 2>&1 &)
 cdp() { timeout 60 node tools/cdp.mjs "$@"; }
 for _ in $(seq 1 30); do cdp 9223 list >/dev/null 2>&1 && cdp 9224 list >/dev/null 2>&1 && break; sleep 1; done
 sleep 2

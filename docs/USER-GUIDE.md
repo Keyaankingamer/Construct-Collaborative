@@ -45,6 +45,11 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.3.10:**
+- others' selection boxes sit exactly on the object at any zoom or scroll;
+- when someone else's change arrives, what you had selected stays selected, and nothing gets selected if you had nothing selected;
+- tilemap painting is sent while the stroke is still being painted.
+
 **Also live (0.3.8):**
 - scripts: edits from two people are merged line by line, and your cursor stays where it was. If you both change the same lines, you keep yours and get a message;
 - sub-layers;

@@ -45,6 +45,17 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 7 (2026-11-19, 0.3.10):** fixed with two copies:
+- **Exact selection boxes:** they now use Construct's own layout-to-screen mapping (D53). The old one was off at the zooms Construct actually uses (93.69% shows as "94%").
+- **Replays keep the receiver's selection (D54):** a changed event block or tilemap no longer comes out selected.
+- **Tilemaps sync while you paint (D51):** each change is sent during the stroke, at the pace of Construct's export (about 0.2 to 1.2 s), and applied in about 0.35 s.
+
+Two older bugs were found on the way:
+- an event change couldn't be pasted when the receiver had last clicked outside the sheet;
+- a copy could be turned away from its own room as the "wrong tier" (D55).
+
+141 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.10_x64-setup.exe`.
+
 **Owner crash report (2026-11-19, 0.3.9):** opening a project with a collaborator connected crashed the editor with "expected HTML element". Cause: our project capture made Construct's modal save/progress dialogs click-through. With a modal open nothing but `<html>` was left under the mouse, and Construct's window-focus handler throws on that. Fixed in `hideUi`: dialogs now only go invisible. Reproduced and fixed with two copies.
 
 **Owner round 6 (2026-11-19, 0.3.8):** the rest of the list syncs live too, verified with two copies:
@@ -165,6 +176,11 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D48 | **Script files sync live with a line merge.** Scripts (`scripts/project/<name>`, kind `script`) go through `file.put` like other files. The open script is checked every 600 ms and sent once typing pauses for 0.8 s (each version is a room blob). Receivers merge line by line (`textMerge.ts`; base = the text last shared). An overlap keeps the receiver's text with a toast, and it's sent on. An incoming change waits while the receiver types in that script, then a synthetic click puts the Monaco cursor back where it was. The editor refreshes on `AddOrReplaceProjectFile` (verified) | Owner: scripts should sync too; replacing the whole file would overwrite a collaborator's typing | Whole-file last-writer-wins; per-keystroke OT (Monaco isn't reachable) |
 | D49 | **Sub-layer nesting syncs.** `layout.layers` carries `parents` (layer → parent, from the Layers bar: a parent item is followed by a `ui-treeitem-children` with its sub-layers). A nesting-only change is sent too. Receivers add sub-layers with "Insert sub-layer", re-nest by dragging onto the parent's middle (or above a top-level layer to un-nest), and reorder only among siblings | Owner request | Flat layer lists only |
 | D50 | **Layer and layout effects sync.** The effects capture starts a session for a layer's or layout's Effects dialog (caption "<name> effects") with `type.components` `scope` / `layout` / `layer` (`objectType` ""). Receivers show that subject (`selectScope`, layer edits wait for their layout) and use the same dialog replay | Owner request; they used to be ignored after D47's guard | — |
+| D51 | **Tilemaps sync during the stroke.** A trusted press on the layout marks the selected tilemap dirty. While the button is held it's exported again as soon as the last export finishes (at most every 200 ms; an export takes ~0.2-1.2 s, Construct zips the map and its tileset image). Exporting mid-stroke doesn't disturb painting (verified). After the stroke ends it's sent within 40 ms. Receivers keep the map's last exported or loaded state, and skip exporting first unless the map was painted or undone here since. Changes for the same map that are waiting load together (`mergeTileChanges`). The export afterwards to confirm is dropped: each load writes the whole map, so a later one repairs it | Owner: tilemaps "as live as possible" | Reading tiles from Construct's internals (minified, no API) |
+| D52 | **A few Construct internals, feature-checked** (`core/src/editorInternals.ts`, r506.4 names read from the editor's code): `self.app.R_()` is the active layout view. Its `Cnt()` select tool has `Knt()` (anything selected?) and `Xrt()` (clear the selection, what Ctrl+D "Unselect" calls). The documented SDK class `SDK.UI.ILayoutView` wraps that view. Every use falls back to the DOM route if a name is missing | The Properties bar can't tell selected from deselected (it keeps the last object); the measured mapping wasn't exact | Synthetic clicks on the layout view (forbidden: crashes) |
+| D53 | **Selection boxes use Construct's mapping.** Partly supersedes D41/D43: for the active layout view, layout → screen is `ILayoutView.LayoutToClientDevice(x, y)` / devicePixelRatio + the canvas position. It's exact at any zoom (Construct zooms to e.g. 93.69 % and shows "94%"), scroll or layout setting, with no mouse samples. D43's parallax and perspective adjustments are still applied on top (2D view; the 3D view uses Construct's camera and Z isn't modelled). The measured margins remain the fallback | Owner: boxes still offset "by quite a bit" | Better zoom fitting from mouse samples |
+| D54 | **Replays keep the receiver's selection.** Layout: if nothing was selected before the settings queue ran (`Knt()`), it's cleared again afterwards (unless the user clicked meanwhile). Presence boxes use the real selection too. Event sheet: Escape doesn't deselect, so a press on the sheet's own background does. The user's rows are reselected by element (so rows that moved stay selected) after a frame and again 200 ms later: Construct selects pasted rows a few ms after the paste. Each replay first presses the sheet background, because Construct only takes a paste in its active window | Owner: changed events and tilemaps came out selected | — |
+| D55 | **A room's account tier is the tier of the people in it now**, not of whoever joined first. A copy turned away for the tier tries again every 10 s | Live test: a copy that misread its account while Construct loaded, then rejoined correctly, kept the host out of its own room | — |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -227,7 +243,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [ ] Owner retest of 0.3.7 (round 5 list, then the round 4 list).
 - [x] Owner round 6 (0.3.8): script files (D48), sub-layer nesting (D49), layer/layout effects (D50); vanishing point 25%, 75% and Orthographic measured; deleting a layer with instances tested. Verified live 2026-11-19.
 - [x] Owner crash report: "expected HTML element" when a project opens with someone connected (0.3.9). Reproduced and fixed live 2026-11-19.
-- [ ] Owner retest of 0.3.9 (the crash, then rounds 6, 5 and 4).
+- [x] Owner round 7 (0.3.10): exact selection boxes (D53), selections kept after replays (D54), tilemaps sent during the stroke (D51), event paste needing the sheet active, room tier (D55). Verified live 2026-11-19.
+- [ ] Owner retest of 0.3.10 (round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
   - each sent script version is a room blob (256 MB room limit; old versions aren't evicted yet);
@@ -344,6 +361,38 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Owner round 7 (Claude Opus 5.5), v0.3.10: box offset, selections after replays, live tilemaps
+- **Owner report:**
+  - the selection box is still offset "by quite a bit";
+  - an event a collaborator changed comes out selected;
+  - tilemaps should be as live as possible, and also come out selected.
+- **Selection boxes (D53):**
+  - The public SDK `ILayoutView.LayoutToClientDevice` gives the exact screen position. The internal active view (`self.app.R_()`) can be wrapped with `new SDK.UI.ILayoutView(…)`.
+  - The live test zoom was 93.69% while the status bar said "94%", so the old fitted mapping drifted, and it also needed mouse movement after a scroll.
+- **Selections (D52, D54):**
+  - Layout: the Properties bar keeps showing the last object after a deselect (even after a real click on empty space), so replays "restored" it as selected.
+  - Now the select tool's `Knt()` / `Xrt()` say whether anything is selected and clear it.
+  - Event sheet: our Escape never deselected; a press on the sheet background does. Construct selects pasted rows ~5 ms after the paste, so the restore runs after a frame and is checked again.
+- **Tilemaps (D51):**
+  - Sent while painting, at most every 200 ms, as fast as Construct exports.
+  - The receiver keeps the map's state from its last export or load, so it skips the first export and the confirming one.
+  - Changes waiting for the same map load together.
+- **Found while testing:**
+  - Construct only takes a paste in its active window. A receiver who'd opened the sheet from the Project Bar couldn't take an insert into an empty sheet or the host's resync ("Couldn't apply a change"). Each replay now presses the sheet background first.
+  - Rooms fixed their tier from the first joiner (D55).
+  - `tools/e2e-two-apps.sh` no longer hangs on the apps' output.
+  - New `tools/slowdrag.mjs` for slow real strokes.
+- **Verified with two copies (final build):**
+  - A 3 s stroke sent 9 updates during the stroke (first 0.12 s after the press); Bob's selection stayed empty and the maps matched (10 = 10 cells).
+  - Alice's box was exactly on the tilemap at 76.74% zoom, and still exact after Bob scrolled without moving the mouse. It disappears when Alice deselects.
+  - Events:
+    - Bob opened the sheet from the Project Bar;
+    - Alice's 3 new rows arrived with Bob's selection still empty;
+    - Bob's selected "two" stayed selected when a row was inserted above it.
+- 141 tests (+4), lint and typecheck pass. Installer `dist/Construct Collab_0.3.10_x64-setup.exe`.
+- **Note:** the debug probe that called every zero-argument method on an internal window object crashed a test copy. Only call internals whose code has been read (RESEARCH).
+- **Next:** owner retest.
 
 ### 2026-11-19 · Owner crash report (Claude Opus 5.5), v0.3.9: "expected HTML element" on project open
 - **Report:** opening a project with a collaborator connected brought up Construct's error report "Uncaught TypeError: expected HTML element" (r506.4, uptime 44 s).

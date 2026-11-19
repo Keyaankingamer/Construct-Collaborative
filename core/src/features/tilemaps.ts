@@ -1,10 +1,12 @@
 // Tilemap painting sync (HANDOFF D37), through the Tilemap bar's own export and import (verified r506.4):
-//  - sender: after the user paints (a trusted pointerup on the layout view, a key, undo/redo) on the
-//    tilemap the Tilemap bar shows, export it with "Save tilemap to ZIP file" (caught in memory, never
-//    saved), read the TMX tiles, and send the cells that changed since the last shared state;
-//  - receiver: select that tilemap invisibly, export its own TMX, put the received cells in it, and
-//    load it back with "Load tilemap from TMX file" (dialog kept invisible, files handed to its hidden
-//    inputs, the tileset image is the object's own). Then export again to confirm.
+//  - sender: while the user paints (trusted pointer on the layout view, undo/redo) on the tilemap the
+//    Tilemap bar shows, export it with "Save tilemap to ZIP file" (caught in memory, never saved) over
+//    and over during the stroke and once after it (D51: exporting mid-stroke doesn't disturb painting,
+//    verified), read the TMX tiles, and send the cells that changed since the last shared state;
+//  - receiver: select that tilemap invisibly, take its own TMX (exported, or as this copy last
+//    exported/loaded it while nobody painted it here), put the received cells in it, and load it back
+//    with "Load tilemap from TMX file" (dialog kept invisible, files handed to its hidden inputs, the
+//    tileset image is the object's own). Changes queued for the same map are loaded together.
 // The instance keeps its UID, position, size and settings: only the tiles change. Only the cells
 // that were painted are replayed, so two people painting different parts of a map both keep theirs.
 // NEVER synthesize pointer/mouse events on the layout view: only the bars, tabs and dialogs are driven.
@@ -17,6 +19,7 @@ import { SEL } from "../selectors.js";
 import { getActiveDoc } from "../editor.js";
 import { catchDownload, h, isShown, provideFile, sleep, synthClick } from "../dom.js";
 import { propsSubject } from "./propsLock.js";
+import { layoutHasSelection } from "../editorInternals.js";
 import type { EditorAccess } from "./experimental/editorAccess.js";
 import { closeOwnedDialog, until, waitOpen } from "./experimental/dialogTools.js";
 import { applyTiles, diffTiles, parseTmx, readZipEntry, sameTiles, withTiles, type TileGrid } from "./tilemapTmx.js";
@@ -30,8 +33,10 @@ export function tilemapBarSubject(): { bar: Element; objectType: string; uid: nu
 
 interface Export { grid: TileGrid; text: string }
 
-/** Wait this long after the last input before exporting (a new stroke may start right away). */
-const STROKE_GAP = 150;
+/** After a stroke ends, export this soon (owner round 7: as live as possible). */
+const STROKE_GAP = 40;
+/** During a stroke, start an export at most this often (one at a time; each takes ~0.1-1 s). */
+const LIVE_EVERY = 200;
 
 export class TilemapSync {
   /** gid → the tiles as last shared with the room (sent by us or applied from others) */
@@ -43,12 +48,19 @@ export class TilemapSync {
   private working = false;
   private lastSubject: number | null = null;
   private lastFailure = "";
+  private lastCapture = 0;
+  /** uid → the tiles this copy's map holds, as we last exported or loaded them. Lets the receiver
+   *  skip exporting first; dropped as soon as the map is painted or undone here. */
+  private held = new Map<number, Export>();
 
   constructor(private client: CollabClient, private ui: UI, private layout: LayoutSync, private access: EditorAccess) {
     document.addEventListener("pointerdown", (e) => {
       if (!e.isTrusted) return;
       this.pointerDown = true;
       this.lastInput = performance.now();
+      // A stroke starts: send it while it's painted, not only once it ends.
+      const t = e.target as Element | null;
+      if (e.button === 0 && t?.closest?.(SEL.layoutPane)) this.markDirty();
     }, true);
     document.addEventListener("pointerup", (e) => {
       if (!e.isTrusted) return;
@@ -62,6 +74,7 @@ export class TilemapSync {
       this.lastInput = performance.now();
       // Undo / redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) can change tiles; other keys don't paint.
       const undo = (e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key);
+      if (undo) this.held.clear(); // may have changed any map's tiles
       if (undo && !(e.target as Element | null)?.closest?.("input, textarea, select, dialog")) this.markDirty();
     }, true);
   }
@@ -74,18 +87,22 @@ export class TilemapSync {
     if (s && propsSubject()?.uid === s.uid && getActiveDoc()?.kind === "layout" && !this.access.replaying()) {
       if (this.dirty !== null && this.dirty !== s.uid) void this.capture(); // another map still unsent
       this.dirty = s.uid;
+      this.held.delete(s.uid);
     }
   }
 
-  /** Timer (propsReplay, every 150 ms): send painted tiles right after a stroke ends; note a fresh
-   *  selection's tiles. (Exporting mid-stroke would click the Tilemap bar while the user paints.) */
+  /** Timer (propsReplay, every 50 ms): send painted tiles during a stroke and right after it ends;
+   *  note a fresh selection's tiles. */
   tick() {
-    // Not the settings queue's "busy" (400 ms after any click): our own stroke gap below is enough.
-    if (!this.client.live || this.working || this.pointerDown || this.access.replaying() || [...document.querySelectorAll(SEL.openDialogs)].some(isShown)) return;
+    // Not the settings queue's "busy" (400 ms after any click): painting is what's being sent.
+    if (!this.client.live || this.working || this.access.replaying() || [...document.querySelectorAll(SEL.openDialogs)].some(isShown)) return;
     const subject = tilemapBarSubject();
     if (this.dirty !== null) {
-      if (performance.now() - this.lastInput < STROKE_GAP) return;
+      const now = performance.now();
+      if (this.pointerDown ? now - this.lastCapture < LIVE_EVERY : now - this.lastInput < STROKE_GAP) return;
       void this.capture();
+    } else if (this.pointerDown) {
+      return;
     } else if (subject && subject.uid !== this.lastSubject && !this.baselines.has(this.layout.gidOf(subject.uid))) {
       // Remember the tiles before the user paints, so the first stroke sends a diff, not the whole map.
       void this.run(async () => {
@@ -104,6 +121,7 @@ export class TilemapSync {
 
   reset() {
     this.baselines.clear();
+    this.held.clear();
     this.dirty = null;
     this.lastSubject = null;
     this.fail(null);
@@ -120,6 +138,8 @@ export class TilemapSync {
   private capture() {
     return this.run(async () => {
       const uid = this.dirty;
+      this.lastCapture = performance.now();
+      const midStroke = this.pointerDown;
       const doc = getActiveDoc();
       const sdk = getSdk();
       if (uid === null || !sdk || doc?.kind !== "layout") return;
@@ -128,7 +148,9 @@ export class TilemapSync {
       const before = propsSubject();
       const got = await this.export(uid);
       if (before?.uid !== undefined && before.uid !== uid && propsSubject()?.uid !== before.uid) await this.access.selectInstance(before.uid);
-      if (this.dirty === uid) this.dirty = null;
+      // Mid-stroke the map stays dirty: the rest of the stroke is sent by the next capture.
+      if (this.dirty === uid && !(midStroke && this.pointerDown)) this.dirty = null;
+      if (got && this.dirty !== uid) this.held.set(uid, got);
       if (!got) return this.fail("Your tilemap painting couldn't be read, so it wasn't shared. Paint again to retry, or have the host share the project.");
       this.fail(null);
       const { grid } = got;
@@ -166,19 +188,19 @@ export class TilemapSync {
     const view = await this.showBar(uid, current);
     try {
       if (!view) return false;
-      const mine = await this.exportFrom(view.bar);
+      // What the map holds: as we last exported / loaded it, unless it was painted here since.
+      const cached = this.dirty !== uid ? this.held.get(uid) : undefined;
+      const mine = cached && cached.grid.w === op.w && cached.grid.h === op.h ? cached : await this.exportFrom(view.bar);
       if (!mine || !current()) return false;
       const want = applyTiles(mine.grid, op);
       if (!sameTiles(want, mine.grid)) {
-        if (!(await this.load(view.bar, withTiles(mine.text, want.tiles), inst, current))) return false;
-        let check: Export | null = null;
-        for (let i = 0; i < 10 && current(); i++) {
-          check = await this.exportFrom(view.bar);
-          if (check && sameTiles(check.grid, want)) break;
-          await sleep(100);
-        }
-        if (!check || !sameTiles(check.grid, want)) return false;
-      }
+        const text = withTiles(mine.text, want.tiles);
+        this.held.delete(uid);
+        if (!(await this.load(view.bar, text, inst, current))) return false;
+        // The load dialog closed without an error: the map now holds `want` (each load writes the
+        // whole map, so a later load would also repair this one).
+        if (this.dirty !== uid) this.held.set(uid, { grid: want, text });
+      } else if (!cached) this.held.set(uid, mine);
       // The room's state of this map now includes the change. Diff against it, not against our
       // export, so tiles painted here and not yet sent are still sent.
       const base = this.baselines.get(op.gid);
@@ -210,7 +232,9 @@ export class TilemapSync {
   private async showBar(uid: number, current: () => boolean): Promise<{ bar: Element; restore: () => void } | null> {
     let changed = false;
     if (tilemapBarSubject()?.uid !== uid) {
-      if (propsSubject()?.uid !== uid && !(await this.access.selectInstance(uid))) return null;
+      // The Properties bar keeps showing a deselected object, but the Tilemap bar empties: select it.
+      const selected = propsSubject()?.uid === uid && layoutHasSelection() !== false;
+      if (!selected && !(await this.access.selectInstance(uid))) return null;
       if (!(await until(() => propsSubject()?.uid === uid, current, 1000))) return null;
       changed = true;
     }

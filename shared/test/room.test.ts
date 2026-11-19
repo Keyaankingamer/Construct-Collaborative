@@ -39,6 +39,22 @@ describe("RoomCore hello rules", () => {
     expect(r.reason).toBe("edition-mismatch");
     expect(msgs(join(room, "C", "unknown"), "welcome")).toHaveLength(1);
   });
+  it("takes the tier from who is in the room now, not the first joiner for good", () => {
+    const room = new RoomCore({ allowGuests: true });
+    join(room, "A", "free"); // A's account misread while Construct loaded…
+    join(room, "C", "unknown"); // (the room doesn't empty)
+    room.disconnect("A");
+    expect(msgs(join(room, "A2", "guest"), "welcome")).toHaveLength(1); // …then A rejoined with the right one
+    expect(msgs(join(room, "B", "guest"), "welcome")).toHaveLength(1);
+    expect((msgs(join(room, "D", "free"), "reject")[0].msg as any).reason).toBe("edition-mismatch");
+    // a member's own replacement session doesn't count against them
+    const r2 = new RoomCore({ allowGuests: true });
+    join(r2, "X", "free");
+    join(r2, "Y", "free");
+    r2.connect("Y2");
+    const again = r2.handle("Y2", { ...(hello("Y2", "free") as Extract<ClientMsg, { t: "hello" }>), user: { id: "Y", name: "Y" } }, 0);
+    expect(msgs(again, "welcome")).toHaveLength(1);
+  });
   it("enforces max members (5 by default)", () => {
     const room = new RoomCore();
     for (const s of ["1", "2", "3", "4", "5"]) join(room, s);

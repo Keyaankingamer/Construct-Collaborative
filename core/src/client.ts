@@ -163,6 +163,9 @@ export class CollabClient {
     });
   }
 
+  /** Why the room last turned us away. */
+  lastReject: string | null = null;
+
   private onClose(reason: string) {
     const wasRejected = this.status === "rejected";
     this.reset();
@@ -200,6 +203,7 @@ export class CollabClient {
         if (Object.keys(this.presence).length) this.transport.send({ t: "presence", patch: this.presence });
         break;
       case "reject":
+        this.lastReject = m.reason;
         this.setStatus("rejected", m.message);
         this.wantConnected = false;
         this.emit("notice", "error", m.message);

@@ -9,6 +9,7 @@ import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
 import { h, isVisible, nextFrame, quiet, Smoother, throttle, uuid } from "../dom.js";
 import { findLayoutPane, getActiveDoc, getObjectTypeNames } from "../editor.js";
+import { activeLayoutView, layoutHasSelection, type SdkLayoutView } from "../editorInternals.js";
 import type { UI } from "../ui/ui.js";
 import { cursorEl } from "./eventsheet.js";
 import { getSdk, type SdkBridge, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
@@ -41,7 +42,13 @@ export class LayoutSync {
   /** margins (layout units) and the real zoom measured at the shown zoom `shown` (see fitView) */
   private margins = new Map<string, { x: number; y: number; shown: number; zoom: number }>();
   private marginSamples = new Map<string, { shown: number; xs: AxisSample[]; ys: AxisSample[] }>();
-  private view = new Map<string, { mx: number; my: number; zoom: number; left: number; top: number; sl: number; st: number; cl: number; ct: number; cw: number; ch: number }>();
+  /** This frame's view of each visible layout. `api`: Construct's own layout → canvas mapping (the active
+   *  layout view, exact at any scroll / zoom / layout setting); otherwise margins measured from mouse samples. */
+  private view = new Map<string, {
+    zoom: number; cl: number; ct: number; cw: number; ch: number;
+    api?: { lv: SdkLayoutView; ox: number; oy: number; dpr: number; mode: string };
+    mx?: number; my?: number; left?: number; top?: number; sl?: number; st?: number;
+  }>();
   /** project / layout / layer drawing settings (D43), from the shared project file + settings edits */
   readonly geometry = new ViewGeometry();
   private samples = new Map<string, Sample[]>();
@@ -236,7 +243,13 @@ export class LayoutSync {
    *  scrolling and zooming instantly. Falls back to the mouse-sample estimate before that. */
   private toClient(layout: string, x: number, y: number) {
     const v = this.view.get(layout);
-    if (v) return { x: layoutToScreen(x, v.mx, v.zoom, v.left, v.sl), y: layoutToScreen(y, v.my, v.zoom, v.top, v.st), s: v.zoom };
+    if (v?.api) {
+      try {
+        const [dx, dy] = v.api.lv.LayoutToClientDevice(x, y);
+        if (Number.isFinite(dx) && Number.isFinite(dy)) return { x: v.api.ox + dx / v.api.dpr, y: v.api.oy + dy / v.api.dpr, s: v.zoom };
+      } catch { /* fall through */ }
+    }
+    if (v && v.mx !== undefined) return { x: layoutToScreen(x, v.mx, v.zoom, v.left!, v.sl!), y: layoutToScreen(y, v.my!, v.zoom, v.top!, v.st!), s: v.zoom };
     const m = this.maps.get(layout);
     return m ? { x: m.ox + x * m.s, y: m.oy + y * m.s, s: m.s } : null;
   }
@@ -250,28 +263,51 @@ export class LayoutSync {
     const v = this.view.get(layout);
     const lg = layer ? this.geometry.layer(layout, layer) : null;
     if (v && lg?.inEditor && (lg.px !== 1 || lg.py !== 1)) {
-      const vp = this.geometry.viewport;
-      const cx = (v.cl + v.cw / 2 - v.left + v.sl) / v.zoom - v.mx; // view centre, layout units
-      const cy = (v.ct + v.ch / 2 - v.top + v.st) / v.zoom - v.my;
-      x += (1 - lg.px) * (cx - vp.w / 2);
-      y += (1 - lg.py) * (cy - vp.h / 2);
+      const c = this.viewCentre(layout);
+      if (c) {
+        const vp = this.geometry.viewport;
+        x += (1 - lg.px) * (c.x - vp.w / 2);
+        y += (1 - lg.py) * (c.y - vp.h / 2);
+      }
     }
     const p = this.toClient(layout, x, y);
-    if (!p || !z || !v) return p;
+    if (!p || !z || !v || v.api?.mode === "3d") return p; // 3D view: Construct's camera, Z not modelled
     const lay = this.geometry.layout(layout);
     if (lay.projection !== "perspective") return p;
     const k = perspectiveScale(v.ch, v.zoom, z, this.geometry.fov);
     return k === null ? null : projectPoint(p.x, p.y, v.cl + lay.vpX * v.cw, v.ct + lay.vpY * v.ch, k);
   }
 
+  /** The view's centre in layout units (for "Parallax in editor"): the mapping is linear in a 2D view. */
+  private viewCentre(layout: string): { x: number; y: number } | null {
+    const v = this.view.get(layout);
+    const a = this.toClient(layout, 0, 0), b = this.toClient(layout, 1000, 1000);
+    if (!v || !a || !b || b.x === a.x || b.y === a.y) return null;
+    return { x: ((v.cl + v.cw / 2 - a.x) * 1000) / (b.x - a.x), y: ((v.ct + v.ch / 2 - a.y) * 1000) / (b.y - a.y) };
+  }
+
   /** Once per frame: each visible layout's scroll, position and zoom (for toClient). */
   private readViews() {
     this.view.clear();
+    const active = activeLayoutView();
     for (const pane of document.querySelectorAll(SEL.layoutPane)) {
       const layout = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
-      const mg = layout && this.margins.get(layout);
+      if (!layout) continue;
+      const canvas = pane.querySelector(SEL.layoutCanvas);
+      if (active?.layout === layout && canvas) {
+        // Exact: Construct's own mapping (owner: boxes were still offset with the measured one).
+        try {
+          const c = canvas.getBoundingClientRect();
+          const zoom = active.view.GetZoomFactor();
+          if (c.width > 0 && zoom > 0) {
+            this.view.set(layout, { zoom, cl: c.left, ct: c.top, cw: c.width, ch: c.height, api: { lv: active.view, ox: c.left, oy: c.top, dpr: devicePixelRatio || 1, mode: active.view.GetViewMode() } });
+            continue;
+          }
+        } catch { /* measured mapping below */ }
+      }
+      const mg = this.margins.get(layout);
       const sc = pane.querySelector(SEL.layoutScroll) as HTMLElement | null;
-      if (!layout || !mg || !sc) continue;
+      if (!mg || !sc) continue;
       const shown = this.statusOf(pane).zoom;
       if (!Number.isFinite(shown) || shown <= 0) continue;
       // The measured zoom while the readout is unchanged; margins don't depend on the zoom.
@@ -296,7 +332,7 @@ export class LayoutSync {
       const wrap = pane.querySelector(SEL.layoutScroll) ?? pane.querySelector(SEL.layoutCanvasWrap);
       if (!wrap || !isVisible(wrap)) continue;
       const layout = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
-      if (!layout || !this.maps.has(layout)) continue;
+      if (!layout || (!this.maps.has(layout) && !this.view.has(layout))) continue;
       const wr = wrap.getBoundingClientRect();
       const layer = h("div", { className: "cc-layer" });
       layer.style.cssText = `left:${wr.left}px;top:${wr.top}px;width:${wr.width}px;height:${wr.height}px`;
@@ -356,7 +392,10 @@ export class LayoutSync {
   }
 
   // ------------------------------------------------------------------ instance sync (SDK bridge)
-  private selectedUid(): number | null {
+  /** The selected instance. The Properties bar keeps showing the last object after a deselect, so
+   *  the layout view is asked first (`propsBar`: what the Properties bar shows, selected or not). */
+  private selectedUid(propsBar = false): number | null {
+    if (!propsBar && layoutHasSelection() === false) return null;
     const bar = document.querySelector(SEL.propertiesBar);
     if (!bar) return null;
     for (const row of bar.querySelectorAll(SEL.propRow)) {
@@ -432,7 +471,8 @@ export class LayoutSync {
     if (!findLayoutPane(doc.name)) return;
     const { list, raw } = this.instancesOn(sdk, doc.name);
     this.raw = raw;
-    this.syncSelectedProps(doc.name, inst, uid);
+    const barUid = this.selectedUid(true); // its property edits still apply after a deselect
+    this.syncSelectedProps(doc.name, barUid === uid ? inst : barUid !== null ? (sdk.project.GetInstanceByUID(barUid) as SdkWorldInstance | null) : null, barUid);
     // Layer changes first (owner round 5): a renamed layer must reach others before anything that
     // refers to its new name, and its instances didn't move.
     this.beforeScan?.(doc.name);

@@ -119,3 +119,12 @@ export function applyTiles(base: TileGrid, change: { w: number; h: number; cells
 export function sameTiles(a: TileGrid, b: TileGrid): boolean {
   return a.w === b.w && a.h === b.h && a.tiles.every((t, i) => t === b.tiles[i]);
 }
+
+/** Two queued changes to the same map (same size) as one: applied together in one load (owner round 7:
+ *  live strokes send a change every few hundred ms, and each load takes a moment). Later cells win. */
+export function mergeTileChanges<T extends { w: number; h: number; cells?: number[]; tiles?: number[] }>(a: T, b: T): T | null {
+  if (a.w !== b.w || a.h !== b.h) return null; // the map was resized in between: apply both
+  if (b.tiles) return b;
+  if (a.tiles) return { ...b, cells: undefined, tiles: applyTiles({ w: a.w, h: a.h, tiles: a.tiles }, b).tiles };
+  return { ...b, cells: [...(a.cells ?? []), ...(b.cells ?? [])] };
+}

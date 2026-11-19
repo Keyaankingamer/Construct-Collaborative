@@ -116,12 +116,18 @@ async function main() {
   // The room checks sign-in and tier only at hello. If the account changes afterwards (Construct
   // finished loading it, or the user signed in/out), rejoin so the room checks again. This also
   // lets someone turned away as a guest in automatically once they sign in.
+  let tierRetryAt = 0;
   every(2000, () => {
     const ed = getEdition();
     if (room && ed !== "unknown" && ed !== joinedEdition) {
       log(`account changed (${joinedEdition} → ${ed}); rejoining`);
       joinRoom(room);
-    }
+    } else if (room && client.status === "rejected" && client.lastReject === "edition-mismatch" && Date.now() > tierRetryAt) {
+      // The room's tier is whoever is in it: it changes as people leave or rejoin (e.g. someone
+      // whose account was misread while Construct loaded). Try again every 10 s.
+      if (tierRetryAt) joinRoom(room);
+      tierRetryAt = Date.now() + 10_000;
+    } else if (client.status !== "rejected") tierRetryAt = 0;
   });
 
   let following: string | null = null;
