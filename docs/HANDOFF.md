@@ -306,6 +306,7 @@ Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the 
   - Bob elsewhere: he sees the waiting banner; opening the layout creates the Text and clears the banner.
   - Alice re-shares; Bob answers the save prompt 6 s later with "Don't save", and the update opens.
 - **Note:** Construct's "unsaved changes" prompt appears on "Get update" whenever synced edits changed your copy. The user answers it; we don't.
+- **Owner report, fixed:** the installed app opened a terminal window, and closing it closed the app. `app/src-tauri/src/main.rs` lacked `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`, so release builds were console programs. Release exe now has PE subsystem 2 (GUI). A launch opened no console, and the app window came up. Debug builds keep the console for logs. 0.3.5 installer rebuilt with this fix.
 - **Next:** owner retest; effects reorder; aliases; macOS build.
 
 ### 2026-11-19 · Tilemap painting sync (Claude Opus 5.5), v0.3.4
