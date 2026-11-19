@@ -432,3 +432,9 @@ Supersedes the "assumed / unverified" items of the section above.
   - With a 25%, 75% vanishing point, the perspective centre is the canvas point at 25% / 75% of its size (box within ~0.3 px).
   - In **Orthographic**, objects at Z 0 are drawn flat (exact box), and objects above Z 0 aren't drawn in the editor at all.
 - ✅ A properties-bar `<select>` changes with a real click (opens the list) + ArrowDown + Enter. A programmatic focus + ArrowDown doesn't.
+
+## Window focus crash (2026-11-19, r506.4)
+- ✅ **Construct's window `focus` handler crashes with "expected HTML element"** if, after a blur, the deepest `:hover` element is `<html>`. It walks the hovered element's `parentNode` chain and asserts each one is an HTML element, so starting from `<html>` it reaches `document`.
+- ✅ That happens when a modal `<dialog>` and its `::backdrop` are `pointer-events: none`: the rest of the page is inert, so nothing but `<html>` is under the mouse. Reproduced by `showModal()` on a click-through dialog, then dispatching `blur` + `focus` on `window`.
+- ✅ An invisible (`opacity: 0`) modal that still takes pointer events is safe: the mouse is over the dialog's contents (or nothing, over the backdrop).
+- ✅ Synthetic `blur` on `window` closes open menus (Construct clears the active window), so don't send it while driving menus.

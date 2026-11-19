@@ -47,12 +47,19 @@ export function synthKey(target: Element, key: string, code: string, keyCode: nu
     target.dispatchEvent(new KeyboardEvent(t, { bubbles: true, cancelable: true, key, code, keyCode, which: keyCode, ...mods } as KeyboardEventInit));
 }
 
-/** Make editor UI we drive invisible (and click-through) until the returned function is called.
- *  Covers modal dialogs' dimmed backdrop too. */
+/** Make editor UI we drive invisible until the returned function is called. Menus are click-through
+ *  too. Modal dialogs (and their dimmed backdrop) only go invisible: a click-through modal leaves
+ *  nothing but <html> under the mouse (the rest of the page is inert), and Construct's window-focus
+ *  handler then throws "expected HTML element" (verified r506.4, owner crash report). */
 export function hideUi(selectors: string): () => void {
-  const backdrops = selectors.split(",").map((s) => s.trim()).filter((s) => s.startsWith("dialog")).map((s) => `${s}::backdrop`);
+  const list = selectors.split(",").map((s) => s.trim()).filter(Boolean);
+  const dialogs = list.filter((s) => s.startsWith("dialog"));
+  const others = list.filter((s) => !s.startsWith("dialog"));
   const style = document.createElement("style");
-  style.textContent = `${[selectors, ...backdrops].join(", ")} { opacity: 0 !important; pointer-events: none !important; }`;
+  style.textContent = [
+    others.length ? `${others.join(", ")} { opacity: 0 !important; pointer-events: none !important; }` : "",
+    dialogs.length ? `${[...dialogs, ...dialogs.map((s) => `${s}::backdrop`)].join(", ")} { opacity: 0 !important; }` : "",
+  ].join("\n");
   document.head.append(style);
   return () => style.remove();
 }

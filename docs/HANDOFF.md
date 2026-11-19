@@ -45,6 +45,8 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner crash report (2026-11-19, 0.3.9):** opening a project with a collaborator connected crashed the editor with "expected HTML element". Cause: our project capture made Construct's modal save/progress dialogs click-through. With a modal open nothing but `<html>` was left under the mouse, and Construct's window-focus handler throws on that. Fixed in `hideUi`: dialogs now only go invisible. Reproduced and fixed with two copies.
+
 **Owner round 6 (2026-11-19, 0.3.8):** the rest of the list syncs live too, verified with two copies:
 - **script files:** merged line by line, so two people can edit different parts of a script; the receiver's cursor stays put;
 - **sub-layer nesting;**
@@ -224,7 +226,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 5 (0.3.7): live project/layout/layer settings (D44), project files (D45), layers (D46), behavior/effect renames and order (D47), exact boxes from project geometry (D43), hidden capture menus, tilemap strokes ~0.5 s, preview waits for tilemap painting. Verified live 2026-11-19.
 - [ ] Owner retest of 0.3.7 (round 5 list, then the round 4 list).
 - [x] Owner round 6 (0.3.8): script files (D48), sub-layer nesting (D49), layer/layout effects (D50); vanishing point 25%, 75% and Orthographic measured; deleting a layer with instances tested. Verified live 2026-11-19.
-- [ ] Owner retest of 0.3.8 (rounds 6, 5 and 4).
+- [x] Owner crash report: "expected HTML element" when a project opens with someone connected (0.3.9). Reproduced and fixed live 2026-11-19.
+- [ ] Owner retest of 0.3.9 (the crash, then rounds 6, 5 and 4).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
   - each sent script version is a room blob (256 MB room limit; old versions aren't evicted yet);
@@ -341,6 +344,18 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Owner crash report (Claude Opus 5.5), v0.3.9: "expected HTML element" on project open
+- **Report:** opening a project with a collaborator connected brought up Construct's error report "Uncaught TypeError: expected HTML element" (r506.4, uptime 44 s).
+- **Cause:**
+  - The stack is Construct's window `focus` handler. When the window regains focus, it takes the deepest `:hover` element and asks each ancestor for its editor window, and that lookup asserts it's an HTML element.
+  - Starting from `<html>`, the first ancestor is `document`, which isn't one.
+  - The host's project capture hides the "Download a copy" name prompt and the progress dialog with `opacity: 0; pointer-events: none`. These are modal, so the rest of the page is inert. With the dialog click-through as well, `<html>` was the only element under the mouse.
+  - The window regained focus during the capture (e.g. after the OS file picker), which crashed the editor.
+- **Reproduced** in a test copy: a hidden click-through modal plus a window blur/focus gave the same exception. With opacity only, the dialog stays under the mouse and nothing throws.
+- **Fix:** `hideUi` (`core/src/dom.ts`) keeps `pointer-events: none` for menus only; dialogs and their backdrops just go invisible.
+- **Verified with two copies:** the real capture (hidden name prompt and progress dialog) ran while window refocus events fired every 5 ms with the mouse at screen centre. No error; the project shared normally. 137 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.9_x64-setup.exe`.
+- **Next:** owner retest.
 
 ### 2026-11-19 · Owner round 6 (Claude Opus 5.5), v0.3.8: the "not yet covered" list
 - **Scripts:** written (kind `script` in `file.put`; `textMerge.ts` line-based three-way merge + 6 tests).
