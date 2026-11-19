@@ -91,6 +91,16 @@ export class ImageLocks {
     });
   }
 
+  /** Send an object type's images without the editor (a new type, D56): takes the image lock first. */
+  async share(typeName: string) {
+    const key = `img:${typeName}`;
+    if (this.client.lockHolder(key) && this.client.lockHolder(key) !== "me") return; // someone's editing them
+    this.client.acquireLock(key, 30_000);
+    for (let i = 0; i < 40 && this.client.lockHolder(key) !== "me"; i++) await new Promise((r) => setTimeout(r, 50));
+    if (this.client.lockHolder(key) !== "me") return;
+    await this.publish(typeName);
+  }
+
   private async publish(typeName: string) {
     const key = `img:${typeName}`;
     try {
@@ -111,7 +121,12 @@ export class ImageLocks {
   private async applyRemote(op: ImageOp, sid: string) {
     const sdk = getSdk();
     if (!sdk) return;
-    const ot = sdk.project.GetObjectTypeByName(op.objectType);
+    let ot = sdk.project.GetObjectTypeByName(op.objectType);
+    // A new type's images can arrive just before the type itself (D56): wait a little for it.
+    for (let i = 0; i < 60 && !ot; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      ot = sdk.project.GetObjectTypeByName(op.objectType);
+    }
     if (!ot) return;
     try {
       await applyAnimations(ot, op.animations, (h) => this.client.getBlob(h));

@@ -45,6 +45,14 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 8 (2026-11-19, 0.3.11):** object and layout sync now covers everything the editor SDK or Construct's own code can reach. Verified with two copies:
+- object types, families and containers sync live without re-downloading the project (D56);
+- Z elevation, 3D depth, 3D rotation and origin (D57);
+- Z order (D58);
+- edits with several objects selected (D59).
+
+Not covered (no route without clicking the layout view): hierarchy (scene graph), meshes, per-instance lock / hidden / instance folders. 142 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.11_x64-setup.exe`.
+
 **Owner round 7 (2026-11-19, 0.3.10):** fixed with two copies:
 - **Exact selection boxes:** they now use Construct's own layout-to-screen mapping (D53). The old one was off at the zooms Construct actually uses (93.69% shows as "94%").
 - **Replays keep the receiver's selection (D54):** a changed event block or tilemap no longer comes out selected.
@@ -181,6 +189,10 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D53 | **Selection boxes use Construct's mapping.** Partly supersedes D41/D43: for the active layout view, layout → screen is `ILayoutView.LayoutToClientDevice(x, y)` / devicePixelRatio + the canvas position. It's exact at any zoom (Construct zooms to e.g. 93.69 % and shows "94%"), scroll or layout setting, with no mouse samples. D43's parallax and perspective adjustments are still applied on top (2D view; the 3D view uses Construct's camera and Z isn't modelled). The measured margins remain the fallback | Owner: boxes still offset "by quite a bit" | Better zoom fitting from mouse samples |
 | D54 | **Replays keep the receiver's selection.** Layout: if nothing was selected before the settings queue ran (`Knt()`), it's cleared again afterwards (unless the user clicked meanwhile). Presence boxes use the real selection too. Event sheet: Escape doesn't deselect, so a press on the sheet's own background does. The user's rows are reselected by element (so rows that moved stay selected) after a frame and again 200 ms later: Construct selects pasted rows a few ms after the paste. Each replay first presses the sheet background, because Construct only takes a paste in its active window | Owner: changed events and tilemaps came out selected | — |
 | D55 | **A room's account tier is the tier of the people in it now**, not of whoever joined first. A copy turned away for the tier tries again every 10 s | Live test: a copy that misread its account while Construct loaded, then rejoined correctly, kept the host out of its own room | — |
+| D56 | **Object types, families and containers sync live** (`typeSync.ts`). Partly supersedes D23 for these: the host's project copy no longer changes for them while everyone in the room has SDK access ("layout" cap); otherwise copies are shared as before. Sender, every 1.5 s, once the Project Bar is stable for two checks: types and families added / deleted / renamed, family members and containers through the SDK. One gone plus one new of the same plugin in one step is a rename. Receiver through the SDK: `CreateObjectType(pluginId, name)` (the plugin ID is read from Construct's object type, D52), `CreateFamily` / `SetMembers`, `CreateContainer([all members])` / `SetSelectMode` / `RemoveObjectType`, `Delete()`. A rename sets the type's Properties bar "Name" row: the inline name box, set from code, made a type called ".". A new type's images follow as an `img.replace` (it waits up to 30 s for its type), and its instances wait up to 30 s for it. Behaviors, effects and variables follow through their dialogs as before | Owner: "everything that can be synced live should" | Pasting Construct's layout clipboard: needs the layout view to be the active window |
+| D57 | **Full transform.** Besides x, y, size, angle and opacity: own Z elevation (`GetZ`/`SetZ`), 3D depth, 3D rotation (quaternion) and origin; each setter is tried on its own (2D objects refuse depth). r506.4's `SetQuaternion(x, y, z, w)` throws "t is not iterable" (it hands the numbers to a function that wants one array), so the array form is the fallback. Z elevation edits were dropped before: the Position row is skipped by the Properties bar replay, and Z wasn't in the transform. A remote create whose `CreateWorldInstance` throws after making the instance (3D Shape) now finds and maps the new instance. Before, that looped: 18 boxes in seconds | Owner request; live test | — |
+| D58 | **Z order syncs** (`inst.zorder`: a layer's instances bottom → top). It's read from the internal layer's instance array, found by its contents. Sent when the relative order of known instances changes, or a new one isn't on top. Applied with Construct's own "send to top / bottom of layer" (`Flt` / `Nlt`), moving as few instances as possible. Construct re-sorts a layer by Z elevation, so instances at different Z keep that order | Owner request; no SDK for it | The Z Order bar (paid plans only) |
+| D59 | **Edits with several objects selected sync to all of them.** The Properties bar edits every selected instance at once. A row change is now sent for each one (the layout view's selection, D52), and plugin-property changes are compared per selected instance. Before, only the one the Properties bar named was changed for others | Live test | — |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -244,7 +256,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 6 (0.3.8): script files (D48), sub-layer nesting (D49), layer/layout effects (D50); vanishing point 25%, 75% and Orthographic measured; deleting a layer with instances tested. Verified live 2026-11-19.
 - [x] Owner crash report: "expected HTML element" when a project opens with someone connected (0.3.9). Reproduced and fixed live 2026-11-19.
 - [x] Owner round 7 (0.3.10): exact selection boxes (D53), selections kept after replays (D54), tilemaps sent during the stroke (D51), event paste needing the sheet active, room tier (D55). Verified live 2026-11-19.
-- [ ] Owner retest of 0.3.10 (round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Owner round 8 (0.3.11): object types / families / containers live (D56), full transform (D57), Z order (D58), multi-selection edits (D59). Verified live 2026-11-19.
+- [ ] Owner retest of 0.3.11 (round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
   - each sent script version is a room blob (256 MB room limit; old versions aren't evicted yet);
@@ -361,6 +375,42 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Owner round 8 (Claude Opus 5.5), v0.3.11: object and layout sync as complete as possible
+- **Owner:** "make sure object and layout syncing in general is as synced as possible… everything that can be synced live should".
+- **Inventory:**
+  - the r506.4 editor SDK class list (every `SDK.I*` class and method, from Construct's code);
+  - the manual's Layout View page;
+  - what we already sync.
+- **Gaps found:**
+  - Z elevation (typed or dragged), 3D depth and rotation, and origin weren't synced;
+  - Z order wasn't synced;
+  - edits with several objects selected reached only one;
+  - new / deleted / renamed object types, families and containers needed the host's project copy.
+- **Built:**
+  - D56 `typeSync.ts`;
+  - D57 transform fields;
+  - D58 `inst.zorder`;
+  - D59 multi-selection;
+  - `editorInternals` additions: selected instances, layer Z order, plugin ID.
+- **Fixed on the way:**
+  - A 3D Shape create echo loop (`CreateWorldInstance` throws after creating).
+  - The type check aborted on Text (`GetAnimations` throws) and re-sent the same creates every 3 s.
+  - Families were invisible to the Project Bar snapshot ("parentItem").
+  - "Bob deleted object type …" notices while a downloaded copy replaced Bob's project: StructureWatch now starts over on a project change and only counts real input.
+  - The type check no longer resets on every "you changed" member update.
+- **Verified with two copies (final build):**
+  - Z 25 and origin 0.5, 0.5 arrived.
+  - Z order both ways: send to bottom on Bob, send to top on Alice.
+  - Both Texts selected and tagged "enemy" → both tagged on both copies.
+  - Object types: Hero + Enemy (Sprite) created, with Hero's instance at 400, 300. Renaming Hero → Player in the Project Bar kept the instance.
+  - Family Actors (Player, Enemy) created, then changed to (Player).
+  - Container Player + Text in wrap mode.
+  - The family and container deleted, then Player deleted.
+  - Then 6 s with nothing sent.
+  - A 3D Box: depth 77, Z 12 and rotation quaternion matched exactly, with no duplicates.
+- **Not covered** (only reachable by clicking in the layout view, which crashes Construct when synthetic): hierarchy links, meshes, per-instance lock / hidden / instance folders.
+- **Next:** owner retest.
 
 ### 2026-11-19 · Owner round 7 (Claude Opus 5.5), v0.3.10: box offset, selections after replays, live tilemaps
 - **Owner report:**

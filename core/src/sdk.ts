@@ -12,6 +12,10 @@ export interface SdkWorldInstance {
   GetWidth(): number; GetHeight(): number; SetSize(w: number, h: number): void;
   GetAngle(): number; SetAngle(a: number): void;
   GetOpacity?(): number; SetOpacity?(o: number): void;
+  GetZ?(): number; SetZ?(z: number): void;
+  GetDepth?(): number; SetDepth?(d: number): void;
+  GetQuaternion?(): ArrayLike<number>; SetQuaternion?(x: number, y: number, z: number, w: number): void;
+  GetOriginX?(): number; GetOriginY?(): number; SetOrigin?(x: number, y: number): void;
   GetQuad(): SdkQuad;
   /** own + layer Z elevation (verified r506.4) */
   GetTotalZElevation?(): number;
@@ -50,8 +54,25 @@ export interface SdkAnimation {
   GetRepeatTo(): number; SetRepeatTo(v: number): void;
   Delete(): void;
 }
+export interface SdkContainer {
+  GetMembers(): SdkObjectType[];
+  GetSelectMode(): string; SetSelectMode(m: string): void;
+  RemoveObjectType(t: SdkObjectType): void;
+}
+export interface SdkObjectClass {
+  GetName(): string;
+  Delete(): void;
+}
+export interface SdkFamily extends SdkObjectClass {
+  GetMembers(): SdkObjectType[];
+  SetMembers(m: SdkObjectType[]): void;
+}
 export interface SdkObjectType {
   GetName(): string;
+  IsInContainer?(): boolean | null;
+  GetContainer?(): SdkContainer | null;
+  /** all its members, this type included (at least 2, verified r506.4) */
+  CreateContainer?(types: SdkObjectType[]): SdkContainer;
   GetAllInstances(): unknown[];
   CreateWorldInstance?(layer: SdkLayer): unknown;
   GetAnimations?(): SdkAnimation[] | null;
@@ -70,6 +91,10 @@ export interface SdkProject {
   /** kind: general | sound | music | video | font | icon | script; path relative to the kind's root */
   AddOrReplaceProjectFile(blob: Blob, path: string, kind?: string): void;
   GetObjectTypeByName(n: string): SdkObjectType | null;
+  GetFamilyByName?(n: string): SdkFamily | null;
+  GetObjectClassByName?(n: string): SdkObjectClass | null;
+  CreateObjectType?(pluginId: string, name: string): Promise<SdkObjectType>;
+  CreateFamily?(name: string, members: SdkObjectType[]): SdkFamily;
   GetInstanceByUID(uid: number): unknown;
 }
 

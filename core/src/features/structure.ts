@@ -6,6 +6,8 @@ import type { NoticeOp } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
 import { every, log } from "../dom.js";
+import { getSdk } from "../sdk.js";
+import { projectKey } from "../editor.js";
 import type { UI } from "../ui/ui.js";
 
 const KIND_LABEL: Record<string, string> = {
@@ -70,7 +72,7 @@ export class StructureWatch {
     private client: CollabClient,
     private ui: UI,
   ) {
-    for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => (this.lastInput = Date.now()), { capture: true, passive: true });
+    for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (e.isTrusted) this.lastInput = Date.now(); }, { capture: true, passive: true });
     client.on("status", (s) => {
       if (s === "live") this.base = snapshotProject();
     });
@@ -103,11 +105,23 @@ export class StructureWatch {
   }
   private hostNotices = new Set<string>();
 
+  private project: string | null = null;
+
   private scan() {
     if (!this.client.live) return;
+    // Another project opened (e.g. the host's copy replaced ours): new baseline, nothing to report
+    // (owner round 8: "Bob deleted object type …" appeared while Bob's copy was being replaced).
+    const pk = projectKey();
+    if (pk !== this.project) {
+      this.project = pk;
+      this.base = null;
+      this.candidate = null;
+    }
     // A new or renamed item shows a placeholder name while its inline name editor is open.
     if (document.activeElement?.matches(SEL.treeEditInput)) return;
-    const snap = snapshotProject();
+    // Object types and families sync live through the SDK (D56): no notice for those.
+    const all = snapshotProject();
+    const snap = getSdk() ? new Set([...all].filter((k) => !(k.startsWith("objectType\u0000") || k.startsWith("family\u0000")))) : all;
     // No project before (start page) or none now (closed): that's opening/closing a project, not a
     // structural edit, so just take the new state as the baseline.
     if (!this.base || this.base.size === 0 || snap.size === 0) {

@@ -460,3 +460,25 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **Construct's window focus handler** walks `:hover`'s parents (see "Window focus crash").
 - 🧪 Editor windows: `self.t.ns.F_.qPi()` lists them. **Calling arbitrary methods on them crashed the editor** (a probe), so don't.
 - 📘 Built-in plugins aren't in `SDK.Plugins` (only addons are), so the Tilemap has no API for its tiles.
+
+## Owner round 8 findings (2026-11-19, r506.4, two app copies)
+- ✅ **Editor SDK (r506.4, from Construct's code):**
+  - `IProject.CreateObjectType(pluginId, name)` (async), `CreateFamily(name, members)` (members must share a plugin: "wrong plugin"), `GetFamilyByName`, `GetObjectClassByName`.
+  - `IObjectClass.Delete()`; `IFamily.GetMembers/SetMembers`.
+  - `IObjectType.CreateContainer([every member, itself included])` (fewer than 2: "need at least 2 objects"), `IsInContainer` (null when not), `GetContainer`.
+  - `IContainer.GetMembers/GetSelectMode/SetSelectMode` ("normal", "wrap") and `RemoveObjectType`.
+  - `IWorldInstance.GetZ/SetZ` (`GetZElevation` is deprecated), `SetDepth` (2D objects: "cannot set depth of non-3D object"), `SetOrigin`, `GetQuaternion`, `SetRotationEuler`.
+- ✅ **`SetQuaternion(x, y, z, w)` throws "t is not iterable"**; `SetQuaternion([x, y, z, w])` works.
+- ✅ **`CreateWorldInstance` for a 3D Shape throws** "reading 'TM'" (allEditorPlugins.js) **after** creating the instance.
+- ✅ `GetAnimations()` throws for types without animations (Text).
+- ✅ **Internals:**
+  - `SDK.IObjectType.mji(type).Gh().p.Jbe` is the plugin ID ("Text", "Sprite", "Shape3D"); `p.n2t` is the name.
+  - `SDK.ILayer.mji(layer)` is the internal layer. Its instances, bottom → top, are an array of `window.Pv` (`FVs` in r506.4, from `Gfn()`).
+  - `Flt(set)` / `Nlt(set)` move instances to the top / bottom; `app.Vlt(list, "topOfLayer")` notifies.
+  - A layer re-sorts itself by Z elevation (an instance at Z 25 went back on top right after `Nlt`).
+  - `app.R_().Cnt().selection()` yields the selected internal instances, and `new SDK.IWorldInstance(it)` wraps one.
+- ✅ **A synthetic layout `copy` returns nothing** unless the layout view is Construct's active window (it worked in an earlier session after real layout clicks).
+- ✅ **Project Bar:**
+  - A family's item has class `family parentItem` (its members are listed under it, as `objectType` items).
+  - Setting a tree item's inline name box from code and pressing Enter renamed an object type to ".". The Properties bar "Name" row works.
+- 📘 **Manual, Layout View:** hierarchy, meshes, Z order bar (paid), wrap selection, lock, align, drag-drop images / SVG / 3D models.

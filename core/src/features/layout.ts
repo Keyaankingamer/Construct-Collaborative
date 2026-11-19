@@ -9,11 +9,11 @@ import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
 import { h, isVisible, nextFrame, quiet, Smoother, throttle, uuid } from "../dom.js";
 import { findLayoutPane, getActiveDoc, getObjectTypeNames } from "../editor.js";
-import { activeLayoutView, layoutHasSelection, type SdkLayoutView } from "../editorInternals.js";
+import { activeLayoutView, layerZOrder, layoutHasSelection, selectedInstances, setLayerZOrder, type SdkLayoutView } from "../editorInternals.js";
 import type { UI } from "../ui/ui.js";
 import { cursorEl } from "./eventsheet.js";
-import { getSdk, type SdkBridge, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
-import { InstanceTracker, type TrackedInst } from "./instances.js";
+import { getSdk, type SdkBridge, type SdkLayer, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
+import { InstanceTracker, zOrderChanged, type TrackedInst } from "./instances.js";
 import { probeActiveLayout } from "./layoutProbe.js";
 import { ViewGeometry } from "./viewGeometry.js";
 import { health } from "../health.js";
@@ -61,7 +61,10 @@ export class LayoutSync {
   // property sync (🧪): discovered property IDs per object type, last values of the selected instance
   private propIds = new Map<string, Set<string>>();
   private propLabelsKey = "";
-  private selProps: { uid: number; values: Record<string, unknown> } | null = null;
+  /** the selected instances' plugin property values at the last scan, by UID */
+  private selProps = new Map<number, Record<string, unknown>>();
+  /** "layout\u0000layer" → its instances bottom → top (gids) as last seen or applied */
+  private zOrders = new Map<string, string[]>();
   // layout drift / late join (D17)
   private publishedDigest = "";
   private layoutDrift: { key: string; since: number } | null = null;
@@ -472,7 +475,11 @@ export class LayoutSync {
     const { list, raw } = this.instancesOn(sdk, doc.name);
     this.raw = raw;
     const barUid = this.selectedUid(true); // its property edits still apply after a deselect
-    this.syncSelectedProps(doc.name, barUid === uid ? inst : barUid !== null ? (sdk.project.GetInstanceByUID(barUid) as SdkWorldInstance | null) : null, barUid);
+    // Several selected: the Properties bar edits them all at once (owner round 8).
+    const many = selectedInstances();
+    const targets = many && many.length > 1 ? many
+      : [barUid === uid ? inst : barUid !== null ? (sdk.project.GetInstanceByUID(barUid) as SdkWorldInstance | null) : null].filter((x): x is SdkWorldInstance => !!x);
+    this.syncSelectedProps(doc.name, targets);
     // Layer changes first (owner round 5): a renamed layer must reach others before anything that
     // refers to its new name, and its instances didn't move.
     this.beforeScan?.(doc.name);
@@ -487,6 +494,7 @@ export class LayoutSync {
       this.client.submit(op);
     }
     this.retryPendingCreates();
+    this.scanZOrder(doc.name, raw.size);
     this.probeEmptyLayout(doc.name);
     if (!ops.length && !this.pointerDown && !this.pendingCreates.length) this.checkLayoutDrift(doc.name, list);
   }
@@ -532,30 +540,70 @@ export class LayoutSync {
     return out;
   }
 
-  /** Discover property IDs for the selected instance's type, and share its property edits. */
-  private syncSelectedProps(layout: string, inst: SdkWorldInstance | null, uid: number | null) {
-    if (!inst || uid === null || !inst.GetPropertyValue) {
-      this.selProps = null;
-      return;
+  /** Discover property IDs for the selected instances' types, and share their property edits. */
+  private syncSelectedProps(layout: string, insts: SdkWorldInstance[]) {
+    const next = new Map<number, Record<string, unknown>>();
+    const labels = insts.length ? this.propertyLabels() : [];
+    for (const inst of insts) {
+      if (!inst.GetPropertyValue) continue;
+      const uid = inst.GetUID();
+      const type = inst.GetObjectType?.()?.GetName?.();
+      if (!type) continue;
+      const lkey = type + "|" + labels.join("|");
+      if (lkey !== this.propLabelsKey) {
+        this.propLabelsKey = lkey;
+        const ids = this.propIds.get(type) ?? new Set<string>();
+        for (const id of discoverIds(inst, labels, false)) ids.add(id);
+        this.propIds.set(type, ids);
+      }
+      const ids = this.propIds.get(type);
+      if (!ids?.size) continue;
+      const values = readProps(inst, ids);
+      const before = this.selProps.get(uid);
+      if (before) {
+        const changed = diffProps(before, values);
+        if (changed) this.client.submit({ k: "inst.props", layout, gid: this.tracker.gidOf(uid), props: changed });
+      }
+      next.set(uid, values);
     }
-    const type = inst.GetObjectType?.()?.GetName?.();
-    if (!type) return;
-    const labels = this.propertyLabels();
-    const lkey = type + "|" + labels.join("|");
-    if (lkey !== this.propLabelsKey) {
-      this.propLabelsKey = lkey;
-      const ids = this.propIds.get(type) ?? new Set<string>();
-      for (const id of discoverIds(inst, labels, false)) ids.add(id);
-      this.propIds.set(type, ids);
+    this.selProps = next;
+  }
+
+  /** Z order (owner round 8): each layer's instances bottom → top; a change is sent as the whole list. */
+  private scanZOrder(layout: string, count: number) {
+    const lay = this.layouts.get(layout);
+    if (!lay || !count) return;
+    let layers: SdkLayer[];
+    try { layers = lay.GetAllLayers(); } catch { return; }
+    for (const layer of layers) {
+      const order = layerZOrder(layer, true);
+      if (!order) continue;
+      const key = layout + "\u0000" + layer.GetName();
+      const gids = order.map((i) => this.tracker.gidOf(i.GetUID()));
+      const prev = this.zOrders.get(key);
+      this.zOrders.set(key, gids);
+      if (!prev || !zOrderChanged(prev, gids)) continue;
+      this.client.submit({ k: "inst.zorder", layout, layer: layer.GetName(), gids });
     }
-    const ids = this.propIds.get(type);
-    if (!ids?.size) return;
-    const values = readProps(inst, ids);
-    if (this.selProps?.uid === uid) {
-      const changed = diffProps(this.selProps.values, values);
-      if (changed) this.client.submit({ k: "inst.props", layout, gid: this.tracker.gidOf(uid), props: changed });
+  }
+
+  private applyZOrder(op: Extract<InstanceOp, { k: "inst.zorder" }>) {
+    const sdk = getSdk();
+    const layer = this.layouts.get(op.layout)?.GetAllLayers().find((l) => l.GetName() === op.layer);
+    if (!sdk || !layer) return;
+    const target: SdkWorldInstance[] = [];
+    const cur = layerZOrder(layer, true);
+    if (!cur) return;
+    const here = new Map(cur.map((i) => [i.GetUID(), i]));
+    for (const gid of op.gids) {
+      const uid = this.tracker.uidOf(gid);
+      const i = uid !== null ? here.get(uid) : undefined;
+      if (i) target.push(i);
     }
-    this.selProps = { uid, values };
+    if (!setLayerZOrder(layer, target)) console.warn("[CC] couldn't apply the Z order of", op.layer);
+    // what we now have, so it isn't sent back
+    const now = layerZOrder(layer, true);
+    if (now) this.zOrders.set(op.layout + "\u0000" + op.layer, now.map((i) => this.tracker.gidOf(i.GetUID())));
   }
 
   /** Publish our layout digest; if the host sees a lasting mismatch with someone, it sends a snapshot. */
@@ -624,10 +672,7 @@ export class LayoutSync {
   }
 
   private setTransform(inst: SdkWorldInstance, t: Partial<Transform>) {
-    if (t.x !== undefined || t.y !== undefined) inst.SetXY(t.x ?? inst.GetX(), t.y ?? inst.GetY());
-    if (t.w !== undefined || t.h !== undefined) inst.SetSize(t.w ?? inst.GetWidth(), t.h ?? inst.GetHeight());
-    if (t.angle !== undefined && t.angle !== inst.GetAngle()) inst.SetAngle(t.angle); // Tilemaps: "object not rotatable"
-    if (t.opacity !== undefined) inst.SetOpacity?.(t.opacity);
+    writeT(inst, t);
     this.tracker.noteApplied(inst.GetUID(), readT(inst)); // echo suppression
   }
 
@@ -637,13 +682,15 @@ export class LayoutSync {
     const who = this.client.members.get(sid)?.user.name ?? "A collaborator";
     if (op.k === "inst.create") return this.applyCreate(sdk, op, who);
     if (op.k === "inst.snapshot") return this.applySnapshot(sdk, op, who);
+    if (op.k === "inst.zorder") return this.applyZOrder(op);
     const uid = this.tracker.uidOf(op.gid);
     if (op.k === "inst.layer") return this.onRemoteLayer?.(op.layout, op.gid, op.layer, who);
     if (op.k === "inst.props") {
       const target = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
       if (!target || uid === null) return;
       writeProps(target, op.props, makeColor);
-      if (this.selProps?.uid === uid) this.selProps.values = { ...this.selProps.values, ...op.props }; // no echo
+      const seen = uid !== null ? this.selProps.get(uid) : undefined;
+      if (seen) this.selProps.set(uid!, { ...seen, ...op.props }); // no echo
       return;
     }
     const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
@@ -667,6 +714,8 @@ export class LayoutSync {
   }
 
   private pendingCreates: { op: Extract<InstanceOp, { k: "inst.create" }>; who: string }[] = [];
+  /** gid → when its create first waited for its object type */
+  private typeWait = new Map<string, number>();
 
   /** Instance id ↔ local UID (props replay, D30). */
   gidOf(uid: number): string {
@@ -716,9 +765,15 @@ export class LayoutSync {
     if (existing !== null && sdk.project.GetInstanceByUID(existing)) return;
     const ot = sdk.project.GetObjectTypeByName(op.objectType);
     if (!ot?.CreateWorldInstance) {
+      // A new object type comes as its own op, possibly just after its first instance (D56).
+      const since = this.typeWait.get(op.gid) ?? Date.now();
+      this.typeWait.set(op.gid, since);
+      if (Date.now() - since < 30_000) return void this.pendingCreates.push({ op, who });
+      this.typeWait.delete(op.gid);
       this.ui.toast(`${who} added a "${op.objectType}", which this project doesn't have yet. Reload once they've saved and shared it.`, "#FFC53D", 7000);
       return;
     }
+    this.typeWait.delete(op.gid);
     const layout = this.layouts.get(op.layout);
     const layer = layout?.GetAllLayers().find((l) => l.GetName() === op.layer) ?? layout?.GetAllLayers()[0];
     if (!layer) {
@@ -728,17 +783,23 @@ export class LayoutSync {
       this.ui.banner("inst-pending", `${this.pendingCreates.length} object(s) from collaborators will appear once you open their layout.`);
       return;
     }
-    const inst = ot.CreateWorldInstance(layer) as SdkWorldInstance | null;
+    // CreateWorldInstance can throw after making the instance (3D Shape, r506.4: "reading 'TM'"):
+    // find it anyway, or it's reported back as new and the copies re-create it at each other.
+    const had = new Set((ot.GetAllInstances() as SdkWorldInstance[]).map((i) => i.GetUID()));
+    let inst: SdkWorldInstance | null = null;
+    try {
+      inst = ot.CreateWorldInstance(layer) as SdkWorldInstance | null;
+    } catch (e) {
+      inst = (ot.GetAllInstances() as SdkWorldInstance[]).find((i) => !had.has(i.GetUID())) ?? null;
+      console.warn(`[CC] new ${op.objectType}: Construct reported an error creating it${inst ? " (it was created)" : ""}`, e);
+    }
     if (!inst) return;
     // Map it to the sender's gid FIRST: if anything below throws, an unmapped instance is reported
     // back as a new local object and the copies re-create it at each other forever (live test with
     // Tilemaps: 4 → 13 instances in seconds).
     this.tracker.adopt(op.gid, { uid: inst.GetUID(), layout: op.layout, layer: layer.GetName(), objectType: op.objectType, t: readT(inst) });
     try {
-      inst.SetXY(op.t.x, op.t.y);
-      inst.SetSize(op.t.w, op.t.h);
-      if (op.t.angle !== inst.GetAngle()) inst.SetAngle(op.t.angle); // Tilemaps throw "object not rotatable"
-      if (op.t.opacity !== undefined) inst.SetOpacity?.(op.t.opacity);
+      writeT(inst, op.t);
       if (op.props) writeProps(inst, op.props, makeColor);
     } catch (e) {
       console.warn(`[CC] new ${op.objectType} from ${who}: couldn't apply all its settings`, e);
@@ -750,7 +811,7 @@ export class LayoutSync {
     if (!this.pendingCreates.length) return;
     const sdk = getSdk();
     if (!sdk) return;
-    const ready = this.pendingCreates.filter((p) => this.layouts.has(p.op.layout));
+    const ready = this.pendingCreates.filter((p) => this.layouts.has(p.op.layout) && (sdk.project.GetObjectTypeByName(p.op.objectType) || Date.now() - (this.typeWait.get(p.op.gid) ?? 0) > 30_000));
     if (!ready.length) return;
     this.pendingCreates = this.pendingCreates.filter((p) => !ready.includes(p));
     for (const p of ready) this.applyCreate(sdk, p.op, p.who);
@@ -778,8 +839,51 @@ export class LayoutSync {
   }
 }
 
+/** One SDK read that some objects don't support (e.g. depth on a Sprite): undefined then. */
+function opt<T>(f: () => T): T | undefined {
+  try {
+    const v = f();
+    return typeof v === "number" && !Number.isFinite(v) ? undefined : v;
+  } catch {
+    return undefined;
+  }
+}
+
 function readT(i: SdkWorldInstance): Transform {
-  return { x: i.GetX(), y: i.GetY(), w: i.GetWidth(), h: i.GetHeight(), angle: i.GetAngle(), opacity: i.GetOpacity?.() };
+  const t: Transform = { x: i.GetX(), y: i.GetY(), w: i.GetWidth(), h: i.GetHeight(), angle: i.GetAngle(), opacity: i.GetOpacity?.() };
+  // Owner round 8: Z elevation, 3D depth and rotation, and origin sync too (verified r506.4 SDK).
+  t.z = opt(() => i.GetZ?.());
+  t.depth = opt(() => i.GetDepth?.());
+  const q = opt(() => i.GetQuaternion?.());
+  if (q && q.length === 4) [t.qx, t.qy, t.qz, t.qw] = [q[0], q[1], q[2], q[3]];
+  t.ox = opt(() => i.GetOriginX?.());
+  t.oy = opt(() => i.GetOriginY?.());
+  return t;
+}
+
+/** Apply what's given; each setter on its own (some objects refuse some, e.g. Tilemaps throw
+ *  "object not rotatable"). 3D rotation goes after the angle, which it includes. */
+function writeT(i: SdkWorldInstance, t: Partial<Transform>) {
+  const run = (f: () => void) => { try { f(); } catch { /* not supported by this object */ } };
+  if (t.x !== undefined || t.y !== undefined) run(() => i.SetXY(t.x ?? i.GetX(), t.y ?? i.GetY()));
+  if (t.w !== undefined || t.h !== undefined) run(() => i.SetSize(t.w ?? i.GetWidth(), t.h ?? i.GetHeight()));
+  if (t.angle !== undefined && t.angle !== i.GetAngle()) run(() => i.SetAngle(t.angle!));
+  if (t.opacity !== undefined) run(() => i.SetOpacity?.(t.opacity!));
+  if (t.z !== undefined) run(() => i.SetZ?.(t.z!));
+  if (t.depth !== undefined) run(() => i.SetDepth?.(t.depth!));
+  if (t.qx !== undefined || t.qy !== undefined || t.qz !== undefined || t.qw !== undefined) {
+    const q = opt(() => i.GetQuaternion?.());
+    const cur = q && q.length === 4 ? q : [0, 0, 0, 1];
+    const q4 = [t.qx ?? cur[0], t.qy ?? cur[1], t.qz ?? cur[2], t.qw ?? cur[3]];
+    // r506.4's SDK passes the 4 numbers on to a function that wants one array ("t is not
+    // iterable"): use the documented form, else the array.
+    try {
+      i.SetQuaternion?.(q4[0], q4[1], q4[2], q4[3]);
+    } catch {
+      run(() => (i.SetQuaternion as unknown as (q: number[]) => void)?.(q4));
+    }
+  }
+  if (t.ox !== undefined || t.oy !== undefined) run(() => i.SetOrigin?.(t.ox ?? i.GetOriginX?.() ?? 0.5, t.oy ?? i.GetOriginY?.() ?? 0.5));
 }
 
 /** Total Z elevation (own + layer); 0 if unknown. */
@@ -800,3 +904,4 @@ function quadArr(i: SdkWorldInstance): number[] | null {
     return null;
   }
 }
+

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InstanceTracker, type TrackedInst } from "../src/features/instances.js";
+import { InstanceTracker, type TrackedInst, zOrderChanged } from "../src/features/instances.js";
 
 const inst = (uid: number, x = 0, layout = "L1"): TrackedInst => ({
   uid,
@@ -127,5 +127,15 @@ describe("InstanceTracker digest + reconcile (D17)", () => {
     t.scan("L1", mine);
     t.markRemoteDelete(2, "Alice", "L1");
     expect(t.reconcile(mine, [{ gid: "uid:1", objectType: "Sprite", layer: "Layer 0", t: inst(1).t }]).remove).toEqual([]);
+  });
+});
+
+describe("z order changes (owner round 8)", () => {
+  it("spots reordering, not instances added on top or removed", () => {
+    expect(zOrderChanged(["a", "b", "c"], ["a", "b", "c"])).toBe(false);
+    expect(zOrderChanged(["a", "b", "c"], ["b", "a", "c"])).toBe(true); // a sent up
+    expect(zOrderChanged(["a", "b", "c"], ["a", "b", "c", "d"])).toBe(false); // new on top
+    expect(zOrderChanged(["a", "b", "c"], ["a", "c"])).toBe(false); // deleted
+    expect(zOrderChanged(["a", "b", "c"], ["d", "a", "b", "c"])).toBe(true); // new at the bottom
   });
 });

@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.10";
+export const CORE_VERSION = "0.3.11";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -85,7 +85,18 @@ export interface Transform {
   h: number;
   angle: number;
   opacity?: number;
+  /** own Z elevation (owner round 8: dragged in 3D or typed in the Position row) */
   z?: number;
+  /** 3D shapes' depth */
+  depth?: number;
+  /** 3D rotation as a quaternion (3D objects; 2D objects follow `angle`) */
+  qx?: number;
+  qy?: number;
+  qz?: number;
+  qw?: number;
+  /** origin (fraction of the size) for objects whose origin is per instance */
+  ox?: number;
+  oy?: number;
 }
 
 export interface FrameData {
@@ -123,6 +134,8 @@ export type InstanceOp =
   | { k: "inst.props"; layout: string; gid: string; props: Record<string, unknown> }
   | { k: "inst.create"; layout: string; layer: string; gid: string; objectType: string; t: Transform; props?: Record<string, unknown> }
   | { k: "inst.delete"; layout: string; gid: string }
+  /** a layer's instances, bottom → top, after someone changed their Z order (owner round 8) */
+  | { k: "inst.zorder"; layout: string; layer: string; gids: string[] }
   /** Host's full view of a layout, sent when copies differ (late join / drift, D17). */
   | { k: "inst.snapshot"; layout: string; insts: SnapshotInst[] };
 
@@ -135,6 +148,15 @@ export interface SnapshotInst {
 }
 
 export type ImageOp = { k: "img.replace"; objectType: string; animations: AnimData[] };
+
+/** Object types and families live (owner round 8, D56). */
+export type TypeOp =
+  | { k: "type.create"; name: string; pluginId: string }
+  | { k: "type.delete"; name: string }
+  | { k: "type.rename"; from: string; to: string }
+  | { k: "type.family"; name: string; members: string[] };
+/** Every container (its object types, sorted, and select mode) after one changed. */
+export interface ContainersOp { k: "type.containers"; containers: { members: string[]; selectMode: string }[] }
 
 export type NoticeOp = { k: "struct.notice"; what: string };
 
@@ -228,7 +250,7 @@ export interface LayersOp {
   parents?: Record<string, string>;
 }
 
-export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | FileOp | LayersOp;
+export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | FileOp | LayersOp | TypeOp | ContainersOp;
 
 export interface MemberState {
   sessionId: string;
@@ -357,6 +379,18 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
           !op.renames.every((r) => r && typeof r === "object" && str((r as Record<string, unknown>).from) && str((r as Record<string, unknown>).to)))) return null;
       }
       if (op.k === "inst.tilemap" && !validTilemapOp(op)) return null;
+      {
+        const name = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 200;
+        const names = (v: unknown) => Array.isArray(v) && v.length <= 500 && v.every(name);
+        if (op.k === "type.create" && (!name(op.name) || !name(op.pluginId))) return null;
+        if (op.k === "type.delete" && !name(op.name)) return null;
+        if (op.k === "type.rename" && (!name(op.from) || !name(op.to))) return null;
+        if (op.k === "type.family" && (!name(op.name) || !names(op.members))) return null;
+        if (op.k === "type.containers" && (!Array.isArray(op.containers) || op.containers.length > 500 ||
+          !op.containers.every((c) => c && typeof c === "object" && names((c as Record<string, unknown>).members) && name((c as Record<string, unknown>).selectMode)))) return null;
+      }
+      if (op.k === "inst.zorder" && (!str(op.layout) || !str(op.layer) || !Array.isArray(op.gids) || op.gids.length > 100_000 ||
+        !op.gids.every((g) => typeof g === "string" && g.length > 0 && g.length <= 200))) return null;
       if (op.k === "layout.layers") {
         const names = (v: unknown) => Array.isArray(v) && v.length <= 200 && v.every((n) => typeof n === "string" && n.length > 0 && n.length <= 200);
         if (typeof op.layout !== "string" || !op.layout || !names(op.layers) || !names(op.added) || !names(op.deleted) || !Array.isArray(op.renames) ||

@@ -22,7 +22,7 @@ import { planIvars, sameIvar } from "./ivarPlan.js";
 import { ReplayQueue } from "./replayQueue.js";
 import { deleteThroughSelection } from "./instanceDelete.js";
 import { getSdk, type SdkWorldInstance } from "../sdk.js";
-import { clearLayoutSelection, layoutHasSelection } from "../editorInternals.js";
+import { clearLayoutSelection, layoutHasSelection, selectedInstances } from "../editorInternals.js";
 // UNVERIFIED_UI: new dialog routes are isolated here and in docs/UNVERIFIED-UI.md.
 import { UnverifiedComponentsReplay } from "./experimental/componentsReplay.js";
 import type { EditorAccess } from "./experimental/editorAccess.js";
@@ -196,6 +196,19 @@ export class PropsReplay {
     const sec = ref.section.toLowerCase();
     if (SKIP_SECTIONS.has(sec) || SKIP_ROWS[sec]?.has(ref.label)) return;
     const doc = getActiveDoc();
+    // Several instances selected: the Properties bar changed them all (owner round 8).
+    const many = doc?.kind === "layout" ? selectedInstances() : null;
+    if (many && many.length > 1) {
+      for (const i of many) {
+        const op: PropsSetOp = {
+          k: "props.set", objectType: i.GetObjectType().GetName(), layout: doc!.name, gid: this.layout.gidOf(i.GetUID()),
+          section: ref.section, label: ref.label, nth: ref.nth, value,
+        };
+        this.client.submit(op);
+      }
+      log("props.set ×", many.length, ref);
+      return;
+    }
     const inst = subject.uid !== undefined && doc?.kind === "layout";
     const op: PropsSetOp = {
       k: "props.set",

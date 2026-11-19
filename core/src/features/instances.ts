@@ -14,7 +14,7 @@ export interface TrackedInst {
   t: Transform;
 }
 
-const KEYS = ["x", "y", "w", "h", "angle", "opacity"] as const;
+export const KEYS = ["x", "y", "w", "h", "angle", "opacity", "z", "depth", "qx", "qy", "qz", "qw", "ox", "oy"] as const;
 
 export interface ReconcilePlan {
   move: { uid: number; t: Partial<Transform> }[];
@@ -170,4 +170,15 @@ export class InstanceTracker {
     if (gid) this.gidToUid.delete(gid);
     this.uidToGid.delete(uid);
   }
+}
+
+/** Did the relative order of the instances in both lists change, or did a new instance appear
+ *  somewhere other than the top (where a collaborator's copy puts it)? */
+export function zOrderChanged(prev: string[], now: string[]): boolean {
+  const had = new Set(prev), has = new Set(now);
+  const a = prev.filter((g) => has.has(g)), b = now.filter((g) => had.has(g));
+  if (a.some((g, i) => g !== b[i])) return true;
+  let top = now.length;
+  while (top > 0 && !had.has(now[top - 1])) top--;
+  return now.slice(0, top).some((g) => !had.has(g));
 }

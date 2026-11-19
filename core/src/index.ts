@@ -17,6 +17,7 @@ import { EventSheetSync } from "./features/eventsheet.js";
 import { LayoutSync } from "./features/layout.js";
 import { ImageLocks } from "./features/images.js";
 import { StructureWatch, snapshotProject } from "./features/structure.js";
+import { TypeSync } from "./features/typeSync.js";
 import { ProjectFileSync } from "./features/projectFiles.js";
 import { getSdk } from "./sdk.js";
 import { health } from "./health.js";
@@ -25,7 +26,7 @@ import { every, log, quiet, sleep, uuid } from "./dom.js";
 
 declare global {
   interface Window {
-    __constructCollab?: { client: CollabClient; ui: UI; version: string; events: EventSheetSync; layout?: unknown; props?: unknown };
+    __constructCollab?: { client: CollabClient; ui: UI; version: string; events: EventSheetSync; layout?: unknown; props?: unknown; types?: unknown };
   }
 }
 
@@ -159,7 +160,8 @@ async function main() {
   installFocusTracking();
   const events = new EventSheetSync(client, ui);
   const layout = new LayoutSync(client, ui);
-  new ImageLocks(client, ui);
+  const images = new ImageLocks(client, ui);
+  const types = new TypeSync(client, ui, images);
   new StructureWatch(client, ui);
   new ProjectFileSync(client, ui, layout);
 
@@ -354,7 +356,7 @@ async function main() {
     if (state?.room) joinRoom(state.room);
   } else client.connect();
 
-  window.__constructCollab = { client, ui, version: CORE_VERSION, events, layout, props: propsReplay }; // layout/props: debugging handles
+  window.__constructCollab = { client, ui, version: CORE_VERSION, events, layout, props: propsReplay, types }; // layout/props: debugging handles
   console.info(`[CC] Construct Collab ${CORE_VERSION} ready (${transport.kind} transport, editor ${getRelease()}, ${getEdition()} account).`);
 }
 
