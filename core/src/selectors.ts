@@ -69,6 +69,8 @@ export const SEL = {
   // View → Bars → Instances Bar (r506.4): a floating ui-pane listing the active layout's instances as
   // tree items "Name - UID"; clicking one selects that instance (properties bar updates synchronously).
   instancesBar: "#instanceBar",
+  codeEditor: ".monaco-editor:not(.construct-monaco-overlay)", // a script tab's editor (Monaco, r506.4)
+  codeCursor: ".cursors-layer .cursor",
   layersBar: "#layersBar", // only in the DOM while its tab (shared with the Tilemap bar) is active (r506.4)
   // The bar's scrolling list. It only renders the rows in view (~10 of 151, verified r506.4): rows
   // for other instances appear a few ms after scrolling it.

@@ -40,9 +40,10 @@ export async function closeOwnedDialog(d: Element | null): Promise<boolean> {
 }
 /** Drag a table row (a dialog's, never the layout view's) to just above another row, with a
  *  synthetic pointer sequence. Construct's ui-table reorders on it (verified r506.4: behaviors). */
-export async function dragRowAbove(src: Element, dst: Element) {
+export async function dragRowAbove(src: Element, dst: Element, where: "above" | "onto" = "above") {
   const a = src.getBoundingClientRect(), b = dst.getBoundingClientRect();
-  const x = a.x + Math.min(100, a.width / 2), y1 = a.y + a.height / 2, y2 = b.y + 4;
+  // "onto" the middle of a Layers bar item nests the layer inside it (verified r506.4)
+  const x = a.x + Math.min(100, a.width / 2), y1 = a.y + a.height / 2, y2 = where === "onto" ? b.y + b.height / 2 : b.y + 4;
   const o = (y: number, buttons: number) => ({ bubbles: true, cancelable: true, composed: true, button: 0, buttons, clientX: x, clientY: y, pointerId: 1, isPrimary: true, pointerType: "mouse" });
   src.dispatchEvent(new PointerEvent("pointerdown", o(y1, 1)));
   src.dispatchEvent(new MouseEvent("mousedown", o(y1, 1)));

@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.7";
+export const CORE_VERSION = "0.3.8";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -184,6 +184,10 @@ export interface ComponentsOp {
   defs: ComponentDef[];
   /** renames made in the dialog (Rename keeps a behavior's settings; delete + add wouldn't) */
   renames?: { from: string; to: string }[];
+  /** a layer's or layout's effects (owner round 6): then objectType is "" */
+  scope?: "layer" | "layout";
+  layout?: string;
+  layer?: string;
 }
 /** Tiles painted on one tilemap instance (HANDOFF D37). Tile values are TMX gids as Construct's
  *  "Save tilemap to ZIP file" writes them: 0 = empty, else tile index + 1, plus flip/rotate flag bits. */
@@ -204,8 +208,8 @@ export interface TilemapOp {
 export const TILEMAP_MAX_CELLS = 1 << 20;
 
 /** Project file folders synced live (owner round 5): the AddOrReplaceProjectFile kinds. */
-export type FileKind = "general" | "sound" | "music" | "video" | "font" | "icon";
-export const FILE_KINDS: readonly FileKind[] = ["general", "sound", "music", "video", "font", "icon"];
+export type FileKind = "general" | "sound" | "music" | "video" | "font" | "icon" | "script";
+export const FILE_KINDS: readonly FileKind[] = ["general", "sound", "music", "video", "font", "icon", "script"];
 /** A project file added / replaced (content in the blob store under `hash`) or deleted. */
 export type FileOp =
   | { k: "file.put"; kind: FileKind; name: string; path: string; hash: string; size: number; mime: string }
@@ -220,6 +224,8 @@ export interface LayersOp {
   added: string[];
   deleted: string[];
   renames: { from: string; to: string }[];
+  /** sub-layer nesting afterwards: layer → parent (top-level layers absent); omitted when unknown */
+  parents?: Record<string, string>;
 }
 
 export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | FileOp | LayersOp;
@@ -355,6 +361,8 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
         const names = (v: unknown) => Array.isArray(v) && v.length <= 200 && v.every((n) => typeof n === "string" && n.length > 0 && n.length <= 200);
         if (typeof op.layout !== "string" || !op.layout || !names(op.layers) || !names(op.added) || !names(op.deleted) || !Array.isArray(op.renames) ||
           !op.renames.every((r) => r && typeof r === "object" && typeof (r as Record<string, unknown>).from === "string" && typeof (r as Record<string, unknown>).to === "string")) return null;
+        if (op.parents !== undefined && (!op.parents || typeof op.parents !== "object" || Array.isArray(op.parents) ||
+          !Object.values(op.parents as Record<string, unknown>).every((p) => typeof p === "string"))) return null;
       }
       if (op.k === "file.put" || op.k === "file.delete") {
         const s = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;

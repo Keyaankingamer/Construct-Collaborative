@@ -10,6 +10,7 @@ import { h, isShown, synthClick } from "../../dom.js";
 import { propsSubject } from "../propsLock.js";
 import { planComponents, sameComponents, validComponents } from "./componentModel.js";
 import type { EditorAccess } from "./editorAccess.js";
+import { sameScope, selectScope, settingsScope, type ScopeSubject } from "../settingsScope.js";
 import { button, closeOwnedDialog, dragRowAbove, menuAction, openDialog, until, waitOpen } from "./dialogTools.js";
 
 type Kind = ComponentsOp["kind"];
@@ -29,6 +30,8 @@ function read(d: Element, kind: Kind): ComponentDef[] | null {
 export class UnverifiedComponentsReplay {
   private sessions = new Map<Kind, {
     dialog: Element; objectType: string; before: ComponentDef[]; latest: ComponentDef[];
+    /** a layer's or layout's effects instead of an object type's */
+    scope?: ScopeSubject;
     renames: { from: string; to: string }[];
     /** a Rename prompt open in this dialog: the name it started with and the table at that moment */
     prompt: { el: Element; from: string; table: ComponentDef[] } | null;
@@ -55,6 +58,12 @@ export class UnverifiedComponentsReplay {
           // Only an object type's dialog: a layer's or layout's Effects dialog has the same caption
           // form ("Layer 0 effects") and would be replayed as an object type that doesn't exist.
           if (objectType && propsSubject()?.objectType === objectType) this.sessions.set(kind, { dialog: d, objectType, before: defs, latest: defs, renames: [], prompt: null });
+          else if (kind === "effect") {
+            // A layer's or layout's Effects dialog ("Layer 0 effects", "Layout 1 effects").
+            const sc = settingsScope();
+            const name = sc?.scope === "layer" ? sc.layer : sc?.scope === "layout" ? sc.layout : null;
+            if (sc && name && caption === `${name} effects`) this.sessions.set(kind, { dialog: d, objectType: "", scope: sc, before: defs, latest: defs, renames: [], prompt: null });
+          }
         }
       } else if (session) {
         this.sessions.delete(kind);
@@ -63,7 +72,10 @@ export class UnverifiedComponentsReplay {
         const defs = session.latest;
         const renames = session.renames.filter((r) => defs.some((d) => d.name === r.to));
         if (!sameComponents(session.before, defs) || renames.length)
-          this.client.submit({ k: "type.components", objectType: session.objectType, kind, defs, ...(renames.length ? { renames } : {}) });
+          this.client.submit({
+            k: "type.components", objectType: session.objectType, kind, defs, ...(renames.length ? { renames } : {}),
+            ...(session.scope ? { scope: session.scope.scope as "layer" | "layout", layout: session.scope.layout ?? undefined, layer: session.scope.layer ?? undefined } : {}),
+          });
       }
     }
   }
@@ -95,6 +107,7 @@ export class UnverifiedComponentsReplay {
   async apply(op: ComponentsOp, current: () => boolean): Promise<boolean> {
     if (!validComponents(op.defs) || !current()) return false;
     const before = propsSubject();
+    const beforeScope = before ? null : settingsScope();
     const focus = document.activeElement as HTMLElement | null;
     const owned = new Set<Element>();
     const hide = h("style", {}, `${dialogSelector(op.kind)}, ${pickerSelector(op.kind)}, ${SEL.inputDialog}, ${SEL.menuRoot} { opacity: 0 !important; }`);
@@ -102,7 +115,9 @@ export class UnverifiedComponentsReplay {
     let ok = false;
     let cleaned = true;
     try {
-      if ((propsSubject()?.objectType !== op.objectType && !this.access.selectObjectType(op.objectType)) ||
+      if (op.scope) {
+        if (!(await selectScope({ scope: op.scope, layout: op.layout ?? null, layer: op.layer ?? null }))) return false;
+      } else if ((propsSubject()?.objectType !== op.objectType && !this.access.selectObjectType(op.objectType)) ||
         propsSubject()?.objectType !== op.objectType) return false;
       const link = document.querySelector(`${SEL.propertiesBar} ${op.kind === "behavior" ? U.behaviorsLink : U.effectsLink}`) as HTMLElement | null;
       if (!link) return false;
@@ -198,6 +213,7 @@ export class UnverifiedComponentsReplay {
       if (current()) {
         if (before?.uid !== undefined) await this.access.selectInstance(before.uid);
         else if (before) this.access.selectObjectType(before.objectType);
+        else if (beforeScope && !sameScope(settingsScope(), beforeScope)) await selectScope(beforeScope);
         if (focus?.isConnected) focus.focus({ preventScroll: true });
       }
     }

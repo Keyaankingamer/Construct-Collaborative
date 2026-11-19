@@ -413,3 +413,22 @@ Supersedes the "assumed / unverified" items of the section above.
   - Project Bar: each fileGroup folder item ("Scripts", "Sounds", "Music", "Videos", "Fonts", "Icons & screenshots", "Files") is followed by a sibling `ui-treeitem-children` with its files.
   - File item menu: Preview / Download / Duplicate / Rename / Delete / Cut / Copy / Paste / Copy path / Help. Delete asks "Delete from project" (`#confirmDialog`, `.confirmButton`).
 - ✅ Construct has no keyboard shortcut for Save as → Download a copy. Ctrl+S saves to the project's own location and doesn't hand over the bytes.
+
+## Owner round 6 findings (2026-11-19, r506.4, two app copies)
+- ✅ **Scripts:**
+  - Scripts folder menu: Add JavaScript / Add TypeScript / Add subfolder / Import scripts / … . A new script opens in a "File: <name>" tab with Construct's template text.
+  - Paths are `scripts/project/<name>`, also for `AddOrReplaceProjectFile(blob, name, "script")`.
+  - The code editor is **Monaco** (`.monaco-editor`, input via `native-edit-context`), bundled with no `window.monaco`.
+  - Typing updates the project file blob immediately.
+  - `AddOrReplaceProjectFile` refreshes an open editor and puts its cursor at the start. A synthetic pointerdown/mousedown/pointerup/mouseup at the old cursor's spot (`.cursors-layer .cursor` rect) puts it back.
+- ✅ **Sub-layers:**
+  - "Insert sub-layer" nests a new layer: the parent item is followed by a `ui-treeitem-children` holding it.
+  - `GetAllLayers()` is flat, sub-layers before their parent.
+  - Synthetic drag onto an item's middle nests; onto its top edge places above it as a sibling (un-nesting).
+- ✅ **Layer and layout Effects:** the same `#effectsDialog`, captioned "<layer name> effects" / "<layout name> effects", opened from the properties bar's `ui-proprow.effects.addEditLink a`.
+- ✅ **Free edition: 2 layers per layout.** "Insert layer" beyond that opens `dialog#freeEditionLimitDialog` (`button.okButton`). The layer menu has Delete only when it isn't the last top-level layer.
+- ✅ Deleting a layer with instances asks "Delete layer: Deleting this layer will also delete all the instances on it" (`#confirmDialog`, `.confirmButton`). Afterwards `GetAllInstances()` still lists those instances with `GetLayer()` = the deleted layer (on both copies; likely kept for undo).
+- ✅ **Projection:**
+  - With a 25%, 75% vanishing point, the perspective centre is the canvas point at 25% / 75% of its size (box within ~0.3 px).
+  - In **Orthographic**, objects at Z 0 are drawn flat (exact box), and objects above Z 0 aren't drawn in the editor at all.
+- ✅ A properties-bar `<select>` changes with a real click (opens the list) + ArrowDown + Enter. A programmatic focus + ArrowDown doesn't.

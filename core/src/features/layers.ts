@@ -1,12 +1,16 @@
-// Layers live (owner round 5): adding, deleting, renaming and reordering a layout's layers.
-// Sender: the open layout's layer list (ILayout.GetAllLayers, bottom → top) is compared every second;
-//   a change is sent with what was added / deleted / renamed and the new order (layerModel.ts).
+// Layers live (owner round 5): adding, deleting, renaming, reordering and nesting a layout's layers.
+// Sender: the open layout's layer list (ILayout.GetAllLayers, bottom → top; sub-layers come before
+//   their parent) and, from the Layers bar, each layer's parent are compared before every instance
+//   scan; a change is sent with what was added / deleted / renamed, the new order and the nesting.
 // Receiver (in the settings queue, while that layout is open), all through the Layers bar
 // (verified r506.4):
 //   rename → the layer's properties "Name" row; delete → its context menu "Delete" (confirming the
-//   "also deletes its instances" prompt); add → "Insert layer above / below" on a neighbour, then the
-//   new item's inline name box + Enter; order → dragging items (synthetic pointer sequence on the
-//   Layers bar, never on the layout view). Sub-layers aren't nested on the receiving side.
+//   "also deletes its instances" prompt); add → "Insert layer above / below" on a neighbour, or
+//   "Insert sub-layer" on its parent, then the new item's inline name box + Enter; nesting → drag the
+//   item onto the middle of its new parent, or above a top-level layer to un-nest; order → drag items
+//   above their siblings (synthetic pointer sequence on the Layers bar, never on the layout view).
+// In the bar a parent item is followed by a sibling ui-treeitem-children holding its sub-layers;
+// the bar's top-to-bottom order is the SDK list reversed.
 import type { LayersOp } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import type { LayoutSync } from "./layout.js";
@@ -18,9 +22,25 @@ import { layerItem, selectScope, showLayersBar } from "./settingsScope.js";
 import { findRow, setControl } from "./propsRows.js";
 import { dragRowAbove, menuAction, until } from "./experimental/dialogTools.js";
 
+const itemName = (it: Element) => it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim() ?? "";
+
+/** Each layer's parent (absent = top level), from the Layers bar. */
+export function readParents(bar: Element): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const it of bar.querySelectorAll(SEL.treeItem)) {
+    const box = it.parentElement?.closest(SEL.treeChildren);
+    const parent = box?.previousElementSibling;
+    if (parent?.matches(SEL.treeItem)) out[itemName(it)] = itemName(parent);
+  }
+  return out;
+}
+
+const sameParents = (a: Record<string, string>, b: Record<string, string>) =>
+  Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
+
 export class LayerSync {
-  /** layout → layer names (bottom → top) as last shared */
-  private known = new Map<string, string[]>();
+  /** layout → layer names (bottom → top) and nesting as last shared */
+  private known = new Map<string, { names: string[]; parents: Record<string, string> | null }>();
   private project: string | null = null;
 
   constructor(private client: CollabClient, private layout: LayoutSync, private replaying: () => boolean) {
@@ -29,6 +49,14 @@ export class LayerSync {
 
   reset() {
     this.known.clear();
+  }
+
+  /** The Layers bar's nesting, if it's showing exactly this layout's layers. */
+  private parentsNow(names: string[]): Record<string, string> | null {
+    const bar = document.querySelector(SEL.layersBar);
+    if (!bar) return null;
+    const shown = [...bar.querySelectorAll(SEL.treeItem)].map(itemName);
+    return shown.length === names.length && shown.every((n) => names.includes(n)) ? readParents(bar) : null;
   }
 
   /** Timer: send the open layout's layer changes. */
@@ -44,15 +72,19 @@ export class LayerSync {
     if (doc?.kind !== "layout") return;
     const names = this.layout.layerNames(doc.name);
     if (!names) return;
-    const prev = this.known.get(doc.name);
-    if (!prev) return void this.known.set(doc.name, names);
     // A new layer sits in rename mode until the user names it: send once they're done.
     if (document.querySelector(`${SEL.layersBar} ${SEL.treeEditInput}`)) return;
-    const d = diffLayers(prev, names);
-    this.known.set(doc.name, names);
-    if (!d) return;
-    for (const r of d.renames) this.layout.renameLayer(doc.name, r.from, r.to);
-    const op: LayersOp = { k: "layout.layers", layout: doc.name, layers: names, ...d };
+    const parents = this.parentsNow(names);
+    const prev = this.known.get(doc.name);
+    if (!prev) return void this.known.set(doc.name, { names, parents });
+    const d = diffLayers(prev.names, names);
+    // Nesting is only compared when the Layers bar showed it both times (its tab may be hidden).
+    const nested = parents && prev.parents && !sameParents(prev.parents, parents);
+    this.known.set(doc.name, { names, parents: parents ?? prev.parents });
+    if (!d && !nested) return;
+    const change = d ?? { added: [], deleted: [], renames: [] };
+    for (const r of change.renames) this.layout.renameLayer(doc.name, r.from, r.to);
+    const op: LayersOp = { k: "layout.layers", layout: doc.name, layers: names, ...change, ...(parents ? { parents } : {}) };
     log("layout.layers", op);
     this.client.submit(op);
   }
@@ -65,6 +97,8 @@ export class LayerSync {
     const hide = h("style", {}, `${SEL.menu}, ${SEL.menuItem}, ${SEL.confirmDialog} { opacity: 0 !important; }`);
     document.head.append(hide);
     const item = (name: string) => layerItem(view.bar, name)?.querySelector(`:scope > ${SEL.treeItemWrap}`) ?? null;
+    const parentOf = (n: string) => readParents(view.bar)[n] ?? null;
+    const display = () => [...names()].reverse(); // the bar's top-to-bottom order
     try {
       for (const r of op.renames) {
         if (!names().includes(r.from) || names().includes(r.to)) continue;
@@ -86,9 +120,17 @@ export class LayerSync {
       }
       for (const n of op.layers) {
         if (!op.added.includes(n) || names().includes(n)) continue;
-        const at = insertionPoint(n, op.layers, names());
-        const ref = at && item(at.ref);
-        if (!at || !ref || !(await menuAction(ref, at.where === "above" ? "Insert layer above" : "Insert layer below", current))) return false;
+        const parent = op.parents?.[n];
+        let ref: Element | null, action: string;
+        if (parent && names().includes(parent)) {
+          ref = item(parent);
+          action = "Insert sub-layer";
+        } else {
+          const at = insertionPoint(n, op.layers, names());
+          ref = at && item(at.ref);
+          action = at?.where === "below" ? "Insert layer below" : "Insert layer above";
+        }
+        if (!ref || !(await menuAction(ref, action, current))) return false;
         let input: HTMLInputElement | null = null;
         if (!(await until(() => !!(input = view.bar.querySelector(SEL.treeEditInput) as HTMLInputElement | null), current))) return false;
         input!.value = n;
@@ -97,21 +139,40 @@ export class LayerSync {
           input!.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         if (!(await until(() => names().includes(n) && !view.bar.querySelector(SEL.treeEditInput), current))) return false;
       }
-      // Order: the Layers bar lists top → bottom; drag each layer into its slot from the top.
-      const want = targetOrder(names(), op.layers).reverse();
-      for (let i = 0; i < want.length; i++) {
-        const shown = () => [...names()].reverse();
-        if (shown()[i] === want[i]) continue;
-        const src = item(want[i]), dst = item(shown()[i]);
-        if (!src || !dst || !current()) return false;
-        await dragRowAbove(src, dst);
-        if (!(await until(() => shown()[i] === want[i], current))) return false;
+      // Nesting: drag onto the new parent's middle, or above a top-level layer to un-nest.
+      if (op.parents) {
+        for (const n of display()) {
+          if (!op.layers.includes(n)) continue;
+          const want = op.parents[n] ?? null;
+          if (parentOf(n) === want || (want && !names().includes(want))) continue;
+          const src = item(n);
+          const dst = want ? item(want) : item(display().find((x) => x !== n && parentOf(x) === null) ?? "");
+          if (!src || !dst || !current()) return false;
+          await dragRowAbove(src, dst, want ? "onto" : "above");
+          if (!(await until(() => parentOf(n) === want, current))) return false;
+        }
       }
-      return current() && targetOrder(names(), op.layers).every((n, i) => names()[i] === n);
+      // Order: within each parent, drag each layer above the sibling in its slot (stays nested).
+      const wantDisplay = [...op.layers].reverse();
+      const groups = new Set(display().map(parentOf));
+      for (const g of groups) {
+        const members = () => display().filter((x) => parentOf(x) === g);
+        const want = targetOrder(members(), wantDisplay);
+        for (let i = 0; i < want.length; i++) {
+          if (members()[i] === want[i]) continue;
+          const src = item(want[i]), dst = item(members()[i]);
+          if (!src || !dst || !current()) return false;
+          await dragRowAbove(src, dst);
+          if (!(await until(() => members()[i] === want[i], current))) return false;
+        }
+      }
+      const okOrder = targetOrder(names(), op.layers).every((n, i) => names()[i] === n);
+      const okNest = !op.parents || names().every((n) => !op.layers.includes(n) || parentOf(n) === (op.parents![n] ?? null) || !names().includes(op.parents![n] ?? n));
+      return current() && okOrder && okNest;
     } finally {
       hide.remove();
       view.restore();
-      this.known.set(op.layout, names());
+      this.known.set(op.layout, { names: names(), parents: readParents(view.bar) });
       await sleep(0);
     }
   }

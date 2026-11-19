@@ -43,6 +43,7 @@ const SKIP_SECTIONS = new Set(["properties"]);
 /** The layout a replay needs open, if any. */
 function layoutOf(op: ReplayOp): string | null {
   if (op.k === "layout.layers") return op.layout;
+  if (op.k === "type.components") return op.scope === "layer" ? op.layout ?? null : null;
   if (op.k === "props.set" && op.scope) return op.scope === "layer" ? op.layout : null;
   return (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid ? op.layout : null;
 }
@@ -289,7 +290,7 @@ export class PropsReplay {
           if (op.k === "inst.tilemap" && this.layout.pendingLayouts().includes(op.layout)) return "wait";
         }
         // A layer's settings: its layout must be open (the Layers bar lists the open layout's layers).
-        if (op.k === "props.set" && op.scope === "layer") {
+        if ((op.k === "props.set" || op.k === "type.components") && op.scope === "layer") {
           const doc = getActiveDoc();
           if (doc?.kind !== "layout" || doc.name !== op.layout) return "wait";
         }

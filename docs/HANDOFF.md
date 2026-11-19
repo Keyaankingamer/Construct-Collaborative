@@ -45,6 +45,17 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 6 (2026-11-19, 0.3.8):** the rest of the list syncs live too, verified with two copies:
+- **script files:** merged line by line, so two people can edit different parts of a script; the receiver's cursor stays put;
+- **sub-layer nesting;**
+- **effects on layers and layouts.**
+
+Also measured or tested live:
+- non-default vanishing points and Orthographic projection;
+- deleting a layer that still has objects.
+
+Decisions D48–D50. 137 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.8_x64-setup.exe`.
+
 **Owner round 5 (2026-11-19, 0.3.7):** everything the owner listed now syncs live and is verified with two copies:
 - project, layout and layer settings;
 - project files (sounds, music, videos, fonts, icons, files);
@@ -149,6 +160,9 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D45 | **Project files sync live through the SDK.** `features/projectFiles.ts` lists the Project Bar file folders (each folder item is followed by its `ui-treeitem-children`), reads files with `GetProjectFileByName` / `GetBlob` / `GetPath`, and sends changed ones (size/path, then sha-256) via the room's blob store as `file.put`. Receivers use `AddOrReplaceProjectFile(blob, path, kind)`; `file.delete` uses the file's Project Bar menu (Delete + confirm). New files are checked every 2.5 s, known ones 40 per poll. Not synced: Scripts (live-edited text) and files over 25 MB. Baselines reset when the open project changes | Owner: icons, audio, music and other uploaded files live | Re-sharing the whole project for each file |
 | D46 | **Layers sync live.** `features/layers.ts` compares the open layout's `ILayout.GetAllLayers()` names before each instance scan and sends `layout.layers` (full order + added / deleted / renamed, so concurrent additions survive, `layerModel.ts`). Renames update instance tracking on both sides (no fake `inst.layer` moves). Receivers rename via the layer's Name row, add with "Insert layer above / below" + the inline name box, delete via the menu (confirming the instances prompt), and reorder by dragging Layers bar items. Sub-layer nesting isn't reproduced | Owner request; a rename used to make every instance on the layer look moved and block the queue | Re-share on layer changes |
 | D47 | **Behavior / effect renames are replayed in place, order by dragging.** The capture watches the inline name editor (`input.table-edit-text`, the Rename menu edits the cell in place; Enter commits) and sends `renames`; receivers rename first, keeping the behavior's settings, then add / remove, then drag rows into order (`dragRowAbove`: synthetic pointer sequence on the dialog table; there is no "Move up" item). Layer and layout Effects dialogs are not captured as object types | Owner: order and custom names live; delete + add lost settings (Speed 123 → 400 in a test) | Delete + add (loses settings) |
+| D48 | **Script files sync live with a line merge.** Scripts (`scripts/project/<name>`, kind `script`) go through `file.put` like other files. The open script is checked every 600 ms and sent once typing pauses for 0.8 s (each version is a room blob). Receivers merge line by line (`textMerge.ts`; base = the text last shared). An overlap keeps the receiver's text with a toast, and it's sent on. An incoming change waits while the receiver types in that script, then a synthetic click puts the Monaco cursor back where it was. The editor refreshes on `AddOrReplaceProjectFile` (verified) | Owner: scripts should sync too; replacing the whole file would overwrite a collaborator's typing | Whole-file last-writer-wins; per-keystroke OT (Monaco isn't reachable) |
+| D49 | **Sub-layer nesting syncs.** `layout.layers` carries `parents` (layer → parent, from the Layers bar: a parent item is followed by a `ui-treeitem-children` with its sub-layers). A nesting-only change is sent too. Receivers add sub-layers with "Insert sub-layer", re-nest by dragging onto the parent's middle (or above a top-level layer to un-nest), and reorder only among siblings | Owner request | Flat layer lists only |
+| D50 | **Layer and layout effects sync.** The effects capture starts a session for a layer's or layout's Effects dialog (caption "<name> effects") with `type.components` `scope` / `layout` / `layer` (`objectType` ""). Receivers show that subject (`selectScope`, layer edits wait for their layout) and use the same dialog replay | Owner request; they used to be ignored after D47's guard | — |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -209,12 +223,13 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 4 (0.3.6): stuck settings changes in big layouts (D40); offset selection boxes (D41); guests opening other projects (D42); false "preview didn't start". Verified live 2026-11-19.
 - [x] Owner round 5 (0.3.7): live project/layout/layer settings (D44), project files (D45), layers (D46), behavior/effect renames and order (D47), exact boxes from project geometry (D43), hidden capture menus, tilemap strokes ~0.5 s, preview waits for tilemap painting. Verified live 2026-11-19.
 - [ ] Owner retest of 0.3.7 (round 5 list, then the round 4 list).
-- [ ] Not yet covered:
-  - script files;
-  - sub-layer nesting;
-  - layer/layout Effects dialogs;
-  - non-default vanishing points and Orthographic projection (handled in code, not measured live);
-  - deleting a layer that has instances (the confirm is handled in code, not tested live).
+- [x] Owner round 6 (0.3.8): script files (D48), sub-layer nesting (D49), layer/layout effects (D50); vanishing point 25%, 75% and Orthographic measured; deleting a layer with instances tested. Verified live 2026-11-19.
+- [ ] Owner retest of 0.3.8 (rounds 6, 5 and 4).
+- [ ] Known limits:
+  - two people changing the same lines of a script: the receiver keeps theirs, with a message;
+  - each sent script version is a room blob (256 MB room limit; old versions aren't evicted yet);
+  - in Orthographic, objects above Z 0 aren't drawn by the editor at all, so boxes show their flat position;
+  - the free edition allows 2 layers (Construct shows `#freeEditionLimitDialog`).
 
 **Round 3 continuation checklist (update after each completed task):**
 - [x] Fix settings replay ordering/failure retention; distinguish observed variable renames from delete + add. Eight regression tests pass; live verification pending.
@@ -326,6 +341,26 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Owner round 6 (Claude Opus 5.5), v0.3.8: the "not yet covered" list
+- **Scripts:** written (kind `script` in `file.put`; `textMerge.ts` line-based three-way merge + 6 tests).
+  - Live finding: Construct's code editor is Monaco (bundled, no global). Typing updates the project file at once, and `AddOrReplaceProjectFile` refreshes an open editor but puts its cursor at the start. A synthetic click at the old cursor spot (`.cursors-layer .cursor` rect) restores it, verified.
+  - Scripts live at `scripts/project/<name>` (also ones made with Add JavaScript).
+  - The open script is sent after 0.8 s without typing; incoming changes wait while the receiver types in that script.
+- ✅ **Verified with two copies:**
+  - **Scripts:**
+    - a new script (Add JavaScript) reached Bob with its template;
+    - Alice typing on line 3 and Bob near the bottom at once merged into both edits on both copies;
+    - Bob's cursor was restored, and his next key landed where he left it.
+  - **Effects:** Grayscale added to Layer 0 and Sepia to Layout 1 both reached Bob.
+  - **Sub-layers:**
+    - Insert sub-layer "Sub" arrived nested;
+    - dragging it above (un-nest) and back onto Layer 0 (nest) synced both ways.
+  - **Layer delete with objects:** deleting a layer with the Text on it, after Construct's "will also delete all the instances" prompt, synced with no stuck queue. (Construct's SDK still lists that instance afterwards on both copies, probably for undo.)
+  - **Vanishing point and projection:**
+    - a 25%, 75% vanishing point (layout setting, synced) left the box within ~0.3 px of the drawn text at Z 200;
+    - Orthographic (picked with a real click + keys, synced) gave an exact box at Z 0.
+- **Next:** owner retest.
 
 ### 2026-11-19 · Owner round 5 (Claude Opus 5.5), v0.3.7
 - **Done in code** (lint, typecheck and 125 tests pass; NOT live-verified yet):
