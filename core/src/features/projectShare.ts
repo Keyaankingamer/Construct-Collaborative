@@ -266,9 +266,15 @@ export class ProjectShare {
         if (!(await clickMenuPath(["Project", "Close project"]))) break;
         for (let i = 0; i < 1200 && getProjectFiles().length >= before; i++) await sleep(100);
       }
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      for (const t of ["dragenter", "dragover", "drop"]) document.body.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const drop = () => {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        for (const t of ["dragenter", "dragover", "drop"]) document.body.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      };
+      drop();
+      // A drop right after Construct closed a project through its "unsaved changes" prompt was
+      // ignored (live test, r506.4): drop again while nothing shows that it's opening.
+      let drops = 1, quietSince = Date.now();
       // "Open second project": the user agreed to close theirs in our prompt.
       // Done when the only open project is the downloaded file (tabs say "Project file: <name>.c3p").
       const opened = () => {
@@ -287,6 +293,13 @@ export class ProjectShare {
         const close = confirm && [...confirm.querySelectorAll("button")].find((b) => /close previous project/i.test(b.textContent ?? ""));
         if (close) (close as HTMLElement).click();
         if (opened() && !document.querySelector(SEL.progressDialog) && !confirm) break;
+        if (getProjectFiles().length || document.querySelector(SEL.openDialog)) quietSince = Date.now();
+        else if (Date.now() - quietSince > 4000 && drops < 4) {
+          drops++;
+          quietSince = Date.now();
+          console.debug("[CC] project drop not picked up, dropping again");
+          drop();
+        }
         await sleep(100);
       }
       if (!opened()) return this.fail(`"${info.name}" didn't open. Try opening it again.`);

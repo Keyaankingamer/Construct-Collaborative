@@ -13,6 +13,7 @@ import type { UI } from "../ui/ui.js";
 import { cursorEl } from "./eventsheet.js";
 import { getSdk, type SdkBridge, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
 import { InstanceTracker, type TrackedInst } from "./instances.js";
+import { probeActiveLayout } from "./layoutProbe.js";
 import { health } from "../health.js";
 import { diffProps, discoverIds, readProps, writeProps } from "./props.js";
 import { isDrag, marqueeRect, pointInQuad } from "./marquee.js";
@@ -42,7 +43,7 @@ export class LayoutSync {
   private samples = new Map<string, Sample[]>();
   private overlay: HTMLElement;
   private tracker: InstanceTracker;
-  private layouts = new Map<string, SdkLayout>(); // ILayout objects seen via instances
+  private layouts = new Map<string, SdkLayout>(); // ILayout objects seen via instances or the drop probe
   private raw = new Map<number, SdkWorldInstance>(); // instances on the active layout (last poll)
   private smooth = new Smoother();
   private mySelUid: number | null = null;
@@ -389,7 +390,30 @@ export class LayoutSync {
       this.client.submit(op);
     }
     this.retryPendingCreates();
+    this.probeEmptyLayout(doc.name);
     if (!ops.length && !this.pointerDown && !this.pendingCreates.length) this.checkLayoutDrift(doc.name, list);
+  }
+
+  private probing = false;
+  private lastProbe = new Map<string, number>();
+  /** Creates are waiting for the open layout but no instance on it has shown us its ILayout (it's
+   *  empty): get it from Construct's file-drop handler instead (D39). */
+  private probeEmptyLayout(name: string) {
+    if (this.probing || this.layouts.has(name) || this.pointerDown || !this.pendingCreates.some((p) => p.op.layout === name)) return;
+    if (document.querySelector(SEL.openDialog)) return; // a modal open: Construct may ignore the drop
+    if (Date.now() - (this.lastProbe.get(name) ?? 0) < 3000) return;
+    this.lastProbe.set(name, Date.now());
+    this.probing = true;
+    quiet(
+      probeActiveLayout()
+        .then((lay) => {
+          // Only the layout we asked about, and only if it's still the open one.
+          if (!lay || lay.GetName() !== name || this.suspended || getActiveDoc()?.name !== name) return;
+          this.layouts.set(name, lay);
+          this.retryPendingCreates();
+        })
+        .finally(() => (this.probing = false)),
+    );
   }
 
   /** Labels of the plugin's own "Properties" section (Text, Font, Size…). Common rows (position,
@@ -562,6 +586,7 @@ export class LayoutSync {
     this.tracker = new InstanceTracker(`${this.client.settings.userId.replace(/[^\w-]/g, "").slice(0, 12)}.${uuid().slice(0, 6)}`);
     this.pendingCreates = [];
     this.layouts.clear();
+    this.lastProbe.clear();
     this.raw.clear();
     this.ui.banner("inst-pending", null);
   }
@@ -588,7 +613,8 @@ export class LayoutSync {
     const layout = this.layouts.get(op.layout);
     const layer = layout?.GetAllLayers().find((l) => l.GetName() === op.layer) ?? layout?.GetAllLayers()[0];
     if (!layer) {
-      // We only learn ILayout objects from instances on them; wait until we've seen this layout.
+      // We learn ILayout objects from instances on them, or (empty layouts) from probeEmptyLayout
+      // once the layout is open; wait until then.
       this.pendingCreates.push({ op, who });
       this.ui.banner("inst-pending", `${this.pendingCreates.length} object(s) from collaborators will appear once you open their layout.`);
       return;

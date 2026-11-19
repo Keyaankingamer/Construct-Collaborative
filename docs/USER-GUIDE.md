@@ -45,6 +45,10 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**Empty layouts (0.3.5):** objects a teammate adds to a layout appear in your copy as soon as you have that layout open, even if it has no objects yet. Until then, a banner says how many are waiting.
+
+**Getting an update:** if your copy has changes that aren't saved (synced edits count), Construct asks whether to save before closing it. Choose *Save & close* or *Don't save*, and the update then opens.
+
 **Tilemaps (0.3.4):** painting, erasing and undo on a tilemap reach everyone about a second after you pause. Two people can paint different parts of the same tilemap at once; if both paint the very same tile, the last one wins. On the receiving side the Tilemap tab flicks over for a moment while the tiles are applied, then your tab and selection come back. Changing the tileset image still goes through the image lock like other images.
 
 - **Event changes to sheets you don't have open** wait and are applied when you open that sheet (a banner tells you).

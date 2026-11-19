@@ -36,7 +36,7 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
 | Addon bridge | Install/restart and SDK access with the object in a project were verified during previous two-copy layout testing. Built-in property sync is verified. Image APIs, macOS and clean-machine bundling remain unverified. |
 | Image locks | 🟨 Written (+ "Notify me when free", late-join replay); animations-editor detection selectors are **guesses** (S9) |
-| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). ⚠ A layout with **no objects at all** can't receive new objects (the SDK only reaches a layout through an instance on it): they wait until it has one |
+| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). New objects reach a layout with **no objects yet** once it's open (D39, verified live 2026-11-19, 0.3.5) |
 | Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ✅ **Tilemap painting (0.3.4, D37):** draw, erase, undo and simultaneous painting on different cells, both directions, verified live 2026-11-19 |
 | Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
 | Owner test round 1 (2026-11-18) | Fixed: **layout sync never sent anything** when the project contained a single-global object, e.g. our own Construct Collab object (`GetAllInstances` throws; now skipped, and layout-loop errors are no longer silent); selection boxes now use the zoom readout exactly; preview robustness (only waits for members that answer, says so if no preview opened); chosen colour clashes explained; presence dots only for the doc people are in. Added D23 project sharing, D24, D25. All verified with two app copies |
@@ -44,6 +44,8 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**Empty layouts (2026-11-19, 0.3.5):** a collaborator's new object now reaches a layout with no objects yet, as soon as that layout is open (D39). "Get update" no longer hangs on "opening…" after Construct's "unsaved changes" prompt. 118 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.5_x64-setup.exe`.
 
 **Tilemaps (2026-11-19, 0.3.4):** tilemap painting syncs live through the Tilemap bar's own ZIP export and TMX import (D37). Fixed on the way: a create echo loop for Tilemaps and duplicates when a project was replaced (D38). 115 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.4_x64-setup.exe`.
 
@@ -116,6 +118,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned
 | D36 | **Settings replay retries before pausing:** `ReplayQueue(4, 1000)` retries a failed head with back-off (~10 s) before showing Retry; it waits (≤3 s) for the Instances Bar to list the target. "Busy" means typing/choosing in a control, not a focused link; the settings lock likewise | Live: first replay ran before the bar was populated; a focused "Effects" link stalled the queue and held the lock forever | Pause on first failure |
 | D37 | **Supersedes D34: tilemap painting syncs through the Tilemap bar.** Sender: after a trusted paint/erase/undo on the tilemap the bar shows (pointerup on the layout view, a key, the Undo/Redo buttons), once idle for 0.5 s, "Save tilemap to ZIP file" is clicked and the download caught in memory (`catchDownload`, never saved); the TMX CSV is diffed against the last shared state and `inst.tilemap` carries only changed cells (`[index, tile…]`, or the whole map when there's no baseline). Receiver (settings queue): select the instance, switch to the Tilemap tab if needed, export its own TMX, put the cells in (by x,y), load it with "Load tilemap from TMX file" (dialog invisible, the TMX and the object's own image handed to its hidden file inputs), export again to confirm, restore tab/selection. Same UID and settings; concurrent painting on different cells merges. Old clipboard swap code deleted | Live: clipboard route impossible (D34); this route verified | Project re-share for tiles |
 | D38 | **New instances are mapped before anything else is applied, and layout sync pauses while a project is replaced.** `applyCreate` adopts the sender's gid right after `CreateWorldInstance`; transform/properties are applied after, guarded (Tilemap `SetAngle` throws "object not rotatable", which used to skip the mapping so each copy re-sent the instance: 1 → 13 tilemaps in seconds). `LayoutSync.suspended` is set during `projectShare.openFile` (no scans, remote ops dropped: the room replays them after `rejoinFrom`); creates still queued for the old project are discarded | Live evidence | — |
+| D39 | **Empty layouts are reached through Construct's file-drop handler.** `features/layoutProbe.ts` registers one `SDK.UI.Util.AddDragDropFileImportHandler` (`toLayoutView: true`, non-ZIP) per session; it claims only `construct-collab-layout.probe`. When creates are waiting for the open layout and no instance on it has shown us its `ILayout`, `LayoutSync.probeEmptyLayout` drops that file on `document.body` and caches `opts.layoutView.GetLayout()` if the name matches. It probes at most every 3 s, and not while a dialog is open or the mouse is down | The SDK has no other layout handle; a synthetic layout paste needs a real click first; synthetic mouse input on the layout view crashes Construct | Pasting `world-instances` (needs trusted input); a world plugin instance on each layout (adds objects to the user's project) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -172,7 +175,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Test the new paths live using `docs/UNVERIFIED-UI.md` (2026-11-19): behaviors/effects work after selector fixes; tilemap clipboard replacement **cannot work** (D34).
 - [x] Tilemap sync via the Tilemap bar's ZIP export / TMX import (D37), verified live 2026-11-19.
 - [ ] Owner retest of 0.3.4 (tilemaps, then the round 3 list).
-- [ ] New objects on a layout that has no objects yet (SDK has no layout handle; D38 note). Effects reordering; behavior/effect renames (aliases).
+- [x] New objects on a layout that has no objects yet (D39), verified live 2026-11-19 (0.3.5), with the layout already open and when opened later.
+- [ ] Owner retest of 0.3.5 (empty layouts; "Get update" after the unsaved-changes prompt).
+- [ ] Effects reordering; behavior/effect renames (aliases).
 
 **Round 3 continuation checklist (update after each completed task):**
 - [x] Fix settings replay ordering/failure retention; distinguish observed variable renames from delete + add. Eight regression tests pass; live verification pending.
@@ -228,7 +233,7 @@ The app is built and verified on one Windows PC with two copies. These need real
 - [x] Poll diff of the active layout's instances (60 ms while the pointer is down, else 250 ms) → `inst.transform` (written, ⬜ verified).
 - [x] Apply transforms via SDK with echo suppression (written, ⬜ verified; S10).
 - [x] Properties / instance variables (🧪 best effort, `features/props.ts`, unit-tested): property IDs aren't exposed for built-in plugins (`SDK.Plugins` is empty, properties-bar rows carry no IDs; verified r506.4), so IDs are **discovered** from the selected instance's properties-bar labels (kebab-case, or the raw label for instance variables) via `GetPropertyValue`. Edits on the selected instance → `inst.props`; new instances and snapshots carry `props`; colours are encoded as `{__color:[r,g,b,a]}`. ⬜ verify which built-in IDs this actually finds.
-- [x] Local create/delete detection (poll diff) → `inst.create` / `inst.delete`. Remote create via `IObjectType.CreateWorldInstance(layer)` + transform, adopted into the map (no echo); queued with a banner until we've seen that layout's `ILayout`. Remote delete → ✕ marker (D13). ⬜ all unverified live (needs the addon; S1/S7). ⬜ new instances don't carry properties/instance variables/animation yet.
+- [x] Local create/delete detection (poll diff) → `inst.create` / `inst.delete`. Remote create via `IObjectType.CreateWorldInstance(layer)` + transform, adopted into the map (no echo); queued with a banner until we have that layout's `ILayout`: from an instance on it or, for an empty layout, from the drop probe (D39, ✅ verified 2026-11-19). Remote delete → ✕ marker (D13). ⬜ all unverified live (needs the addon; S1/S7). ⬜ new instances don't carry properties/instance variables/animation yet.
 - [x] Remote cursor interpolation: `dom.ts` `Smoother` (exponential easing, snaps on jumps/pauses; unit-tested); event-sheet and layout overlays now redraw every animation frame.
 - [x] Simultaneous-drag conflict hint: toast when a remote transform hits the instance you are dragging (last change wins). ⬜ verify (needs the addon).
 
@@ -284,6 +289,24 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · New objects on empty layouts (Claude Opus 5.5), v0.3.5
+- **Probed live (r506.4):**
+  - A synthetic layout paste only works after a real click on the layout, so it can't be used.
+  - `SDK.UI.Util.AddDragDropFileImportHandler` with `toLayoutView: true` gets the active `ILayoutView` from a synthetic drop on `document.body`. That reaches an empty layout's `ILayout`.
+  - See RESEARCH "Empty layouts".
+- **Built (D39):** `core/src/features/layoutProbe.ts` (3 tests) and `LayoutSync.probeEmptyLayout`. `tools/cdp.mjs` gained `hover`.
+- **Fixed on the way:** "Get update" when the old project had unsaved changes.
+  - Construct first asks about the unsaved changes.
+  - After the answer, our single drop of the downloaded file was ignored, and the card hung on "opening…" for 2 minutes.
+  - `openFile` now drops it again (up to 4 times) while nothing shows that it's opening.
+- **Verified live with two copies:**
+  - Alice adds an empty layout and places a Text on it.
+  - Bob on that layout: the Text appears at once.
+  - Bob elsewhere: he sees the waiting banner; opening the layout creates the Text and clears the banner.
+  - Alice re-shares; Bob answers the save prompt 6 s later with "Don't save", and the update opens.
+- **Note:** Construct's "unsaved changes" prompt appears on "Get update" whenever synced edits changed your copy. The user answers it; we don't.
+- **Next:** owner retest; effects reorder; aliases; macOS build.
 
 ### 2026-11-19 · Tilemap painting sync (Claude Opus 5.5), v0.3.4
 - **Probed live (r506.4):** the Tilemap bar exports `<Type>_<uid>.zip` silently (a ZIP64 archive with a deflated TMX + the tileset PNG). "Load tilemap from TMX file" opens `dialog#loadTilemapDialog` whose buttons click hidden `<input type=file>`s; it refuses without an image ("Missing image file"); loading keeps the instance's UID, position and size. See RESEARCH "Tilemap bar".

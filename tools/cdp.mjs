@@ -64,6 +64,11 @@ if (cmd === "eval") {
     await call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: n });
   }
   console.log(cmd, x, y);
+} else if (cmd === "hover") {
+  // Real (trusted) mouse move to "x,y" (CSS px), no button.
+  const [x, y] = arg.split(",").map(Number);
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  console.log("hovered", x, y);
 } else if (cmd === "drag") {
   // Real drag "x1,y1,x2,y2" in 12 steps (e.g. moving an object on the layout).
   const [x1, y1, x2, y2] = arg.split(",").map(Number);
