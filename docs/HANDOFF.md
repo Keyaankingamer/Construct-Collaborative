@@ -36,14 +36,16 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
 | Addon bridge | Install/restart and SDK access with the object in a project were verified during previous two-copy layout testing. Built-in property sync is verified. Image APIs, macOS and clean-machine bundling remain unverified. |
 | Image locks | 🟨 Written (+ "Notify me when free", late-join replay); animations-editor detection selectors are **guesses** (S9) |
-| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). |
-| Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ❌ **Tilemaps:** capture switched off (D34); next route is the Tilemap bar's ZIP/TMX export/import |
+| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). ⚠ A layout with **no objects at all** can't receive new objects (the SDK only reaches a layout through an instance on it): they wait until it has one |
+| Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ✅ **Tilemap painting (0.3.4, D37):** draw, erase, undo and simultaneous painting on different cells, both directions, verified live 2026-11-19 |
 | Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
 | Owner test round 1 (2026-11-18) | Fixed: **layout sync never sent anything** when the project contained a single-global object, e.g. our own Construct Collab object (`GetAllInstances` throws; now skipped, and layout-loop errors are no longer silent); selection boxes now use the zoom readout exactly; preview robustness (only waits for members that answer, says so if no preview opened); chosen colour clashes explained; presence dots only for the doc people are in. Added D23 project sharing, D24, D25. All verified with two app copies |
 | Owner test round 2 (2026-11-18) | Fixed and previously verified: colour changes, exact selection boxes, settings lock, plugin properties, in-place event variable/group edits, resync freezes and big-sheet lag. Its open settings question is superseded by D30-D33; behavior/effect add/remove and tilemaps remain open. |
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**Tilemaps (2026-11-19, 0.3.4):** tilemap painting syncs live through the Tilemap bar's own ZIP export and TMX import (D37). Fixed on the way: a create echo loop for Tilemaps and duplicates when a project was replaced (D38). 115 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.4_x64-setup.exe`.
 
 **Round 3 live verification (2026-11-19, 0.3.3):** see the handoff log. Everything in round 3 except tilemaps now works between two copies; 119 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.3_x64-setup.exe`.
 
@@ -112,6 +114,8 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned
 | D34 | **Tilemap capture off.** Live test: a selected Tilemap puts nothing on the layout clipboard (r506.4), so the copy/paste swap in `experimental/tilemap*` can never work; it only showed a false "could not be shared" banner and ran a synthetic copy on every click. Code kept, capture timer disabled. Next route: Tilemap bar "Save tilemap to ZIP file" (capture the download) → "Load tilemap from TMX file" on the receiver | Live evidence | Keep the clipboard route on |
 | D35 | **Supersedes D32's delete mechanism:** remote deletes use the Instances Bar *item's context menu* Delete, never a Delete key; an unexpected confirmation dialog is cancelled and counts as failure (D13 marker stays). Same eraser for any future instance swap | Live test: a synthetic Delete key went to the last active pane and Construct asked to delete a whole layer | Delete key at the bar (D32) |
 | D36 | **Settings replay retries before pausing:** `ReplayQueue(4, 1000)` retries a failed head with back-off (~10 s) before showing Retry; it waits (≤3 s) for the Instances Bar to list the target. "Busy" means typing/choosing in a control, not a focused link; the settings lock likewise | Live: first replay ran before the bar was populated; a focused "Effects" link stalled the queue and held the lock forever | Pause on first failure |
+| D37 | **Supersedes D34: tilemap painting syncs through the Tilemap bar.** Sender: after a trusted paint/erase/undo on the tilemap the bar shows (pointerup on the layout view, a key, the Undo/Redo buttons), once idle for 0.5 s, "Save tilemap to ZIP file" is clicked and the download caught in memory (`catchDownload`, never saved); the TMX CSV is diffed against the last shared state and `inst.tilemap` carries only changed cells (`[index, tile…]`, or the whole map when there's no baseline). Receiver (settings queue): select the instance, switch to the Tilemap tab if needed, export its own TMX, put the cells in (by x,y), load it with "Load tilemap from TMX file" (dialog invisible, the TMX and the object's own image handed to its hidden file inputs), export again to confirm, restore tab/selection. Same UID and settings; concurrent painting on different cells merges. Old clipboard swap code deleted | Live: clipboard route impossible (D34); this route verified | Project re-share for tiles |
+| D38 | **New instances are mapped before anything else is applied, and layout sync pauses while a project is replaced.** `applyCreate` adopts the sender's gid right after `CreateWorldInstance`; transform/properties are applied after, guarded (Tilemap `SetAngle` throws "object not rotatable", which used to skip the mapping so each copy re-sent the instance: 1 → 13 tilemaps in seconds). `LayoutSync.suspended` is set during `projectShare.openFile` (no scans, remote ops dropped: the room replays them after `rejoinFrom`); creates still queued for the old project are discarded | Live evidence | — |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -166,7 +170,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 
 - [x] Implement behavior/effect add/remove despite unavailable live UI, as explicitly requested; isolate and mark untested code. Four model/protocol tests and typecheck pass.
 - [x] Test the new paths live using `docs/UNVERIFIED-UI.md` (2026-11-19): behaviors/effects work after selector fixes; tilemap clipboard replacement **cannot work** (D34).
-- [ ] Tilemap sync via the Tilemap bar's ZIP export / TMX import (D34).
+- [x] Tilemap sync via the Tilemap bar's ZIP export / TMX import (D37), verified live 2026-11-19.
+- [ ] Owner retest of 0.3.4 (tilemaps, then the round 3 list).
+- [ ] New objects on a layout that has no objects yet (SDK has no layout handle; D38 note). Effects reordering; behavior/effect renames (aliases).
 
 **Round 3 continuation checklist (update after each completed task):**
 - [x] Fix settings replay ordering/failure retention; distinguish observed variable renames from delete + add. Eight regression tests pass; live verification pending.
@@ -278,6 +284,28 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Tilemap painting sync (Claude Opus 5.5), v0.3.4
+- **Probed live (r506.4):** the Tilemap bar exports `<Type>_<uid>.zip` silently (a ZIP64 archive with a deflated TMX + the tileset PNG). "Load tilemap from TMX file" opens `dialog#loadTilemapDialog` whose buttons click hidden `<input type=file>`s; it refuses without an image ("Missing image file"); loading keeps the instance's UID, position and size. See RESEARCH "Tilemap bar".
+- **Built (D37):** `core/src/features/tilemapTmx.ts` (ZIP/ZIP64 reader, TMX parse/write, diff/merge; 9 tests) and `core/src/features/tilemaps.ts` (capture + replay), wired into the settings queue. `dom.ts` gained `catchDownload` / `provideFile` (one patch of `createObjectURL`, `<a>.click` and `<input>.click`); project sharing uses `catchDownload` too. Protocol `inst.tilemap` now carries `w`, `h` and `cells` or `tiles` (validated). Old clipboard modules and their test deleted.
+- **Bugs found and fixed while testing:**
+  - Tilemap create echo loop (`SetAngle` throws for Tilemaps; D38).
+  - Stale creates from the previous project applied to the newly opened one (D38).
+  - Construct writes ZIP64.
+  - A freshly shown Tilemap bar ignores its buttons for a moment.
+  - A slow export (~1.1 s) was caught by an expired catcher: one catcher now spans all retries, and late or duplicate files are swallowed for 5 s.
+- **Verified live with two copies:**
+  - paint while the other copy idles on the Layers tab (its tab and selection are restored);
+  - both painting different rows at the same time (merged, 30 = 30 tiles);
+  - erase; undo; both directions;
+  - nothing ever reached Downloads.
+- **Known limits:**
+  - two people painting the *same* cell: last one wins;
+  - the receiver's Tilemap tab label keeps the last tilemap name (cosmetic);
+  - the receiver's own undo history gets the load as one step;
+  - tilemaps over 1M cells don't sync (banner).
+  - A host share started while the tilemap image editor was open once never got its file (it finished when a later download arrived); not reproduced on 3 later runs. Watch for a stuck "Sharing…" banner.
+- **Next:** owner retest; empty-layout creates; effects reorder; aliases.
 
 ### 2026-11-19 · Review + live verification of round 3 (Claude Opus 5.5), v0.3.3
 - **Reviewed** the other session's round-3 code (committed as received in `9fd6b31`). Structure is sound (ordered queue, rename metadata, fail-closed adapters). Then tested every path live with two app copies (`tools/e2e-two-apps.sh` + `e2e-layout-scene.sh`, driven over CDP). Findings and fixes, all re-verified live:

@@ -30,10 +30,11 @@
 | `type.ivars` | Definition list on dialog close, plus observed committed rename steps. Receiver reconciles through the variable dialogs and verifies the final table. Delete/add is not inferred to be a rename. |
 | `inst.layer` | SDK polling detects a layer-name change; snapshot reconciliation also repairs layer-only drift. Receiver resolves the local dropdown option by name and confirms the SDK layer. |
 | `inst.delete` | Mark first, queue a validated Instances Bar Delete attempt, then confirm SDK disappearance. An ignored or failed attempt keeps the visible marker. |
+| `inst.tilemap` | Sender exports the painted tilemap through the Tilemap bar ("Save tilemap to ZIP file", caught in memory) once idle, diffs the TMX tiles against the last shared state and sends changed cells (`w`, `h`, `cells` or the whole `tiles`). Receiver exports its own copy, sets those cells by (x, y), loads it back ("Load tilemap from TMX file", hidden dialog, its own tileset image) and re-exports to confirm. Code: `features/tilemaps.ts`, `features/tilemapTmx.ts` (HANDOFF D37). |
 
 Settings, layers and deletes use one FIFO queue: waiting operations retain order; failures pause behind Retry; arrivals during replay are retained. Preview follows the head of this queue across layouts and reports incomplete settings. Replacing a downloaded project suspends replay, cancels old work, cleans up owned dialogs, and clears the queue before rejoining.
 
-**Verification:** model/adapter regressions pass. The previous session verified Tags and variable creation live; the expanded UI paths still require live two-copy testing. Behavior/effect add/remove and tilemap painting remain unimplemented.
+**Verification (2026-11-19):** all rows above are verified live with two app copies, including behavior/effect add/remove and tilemap painting (draw, erase, undo, simultaneous strokes on different cells). Not yet tested: behavior/effect renames, effect reordering.
 
 
 **Goals (v1)**

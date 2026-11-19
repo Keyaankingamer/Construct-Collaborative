@@ -164,3 +164,87 @@ export function every(ms: number, fn: () => unknown): ReturnType<typeof setInter
 /** Set while Construct Collab itself drives the editor (replaying a collaborator's settings edit):
  *  features that watch the user's activity (locks, typing) ignore what happens meanwhile. */
 export const drivingEditor = { active: false };
+
+// ---- Construct's downloads and file pickers, caught in memory ------------------------------------
+// Construct saves a file by creating a blob: URL and calling click() on an <a download> (verified
+// r506.4: project "Download a copy", Tilemap bar "Save tilemap to ZIP file"), and asks for a file by
+// calling click() on a hidden <input type=file> (Load Tilemap dialog). Both are patched once; while a
+// catcher is waiting, the file goes to it instead of the user's Downloads / a native file picker.
+const downloadCatchers: { ext: string; got: Blob | null }[] = [];
+let fileCatcher: ((input: HTMLInputElement) => void) | null = null;
+let patchedFiles = false;
+function patchFiles() {
+  if (patchedFiles) return;
+  patchedFiles = true;
+  const blobs = new Map<string, Blob>();
+  const origURL = URL.createObjectURL;
+  URL.createObjectURL = function (obj: Blob | MediaSource) {
+    const url = origURL.call(URL, obj);
+    if (downloadCatchers.length && obj instanceof Blob) {
+      blobs.set(url, obj);
+      setTimeout(() => blobs.delete(url), 60_000);
+    }
+    return url;
+  };
+  const origAnchor = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+    const name = this.download?.toLowerCase() ?? "";
+    // Newest waiting catcher first; finished or expired ones (kept a few seconds) swallow late or
+    // duplicate files so they never reach the user's Downloads.
+    const mine = (x: { ext: string }) => !!name && name.endsWith(x.ext);
+    const c = downloadCatchers.findLast((x) => !x.got && mine(x)) ?? downloadCatchers.findLast(mine);
+    const blob = c && blobs.get(this.href);
+    if (c && blob) {
+      c.got ??= blob;
+      return; // don't save it to the user's Downloads
+    }
+    return origAnchor.call(this);
+  };
+  const origInput = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function (this: HTMLInputElement) {
+    if (this.type === "file" && fileCatcher) return fileCatcher(this);
+    return origInput.call(this);
+  };
+}
+
+/** Run `trigger` (which makes Construct download a file ending in `ext`) and return that file's blob
+ *  instead of saving it. With `retryAfter`, `trigger` runs again whenever nothing has arrived for that
+ *  long (one catcher for all tries: a slow first export is still taken). Null if nothing arrived within
+ *  `ms`; a file that still arrives in the next few seconds is swallowed, so it never lands in the
+ *  user's Downloads. */
+export async function catchDownload(ext: string, trigger: () => boolean | Promise<boolean>, ms: number, retryAfter = Infinity): Promise<Blob | null> {
+  patchFiles();
+  const c = { ext: ext.toLowerCase(), got: null as Blob | null };
+  downloadCatchers.push(c);
+  try {
+    const end = performance.now() + ms;
+    while (!c.got && performance.now() < end) {
+      if (!(await trigger())) return null;
+      for (const next = Math.min(end, performance.now() + retryAfter); !c.got && performance.now() < next; ) await sleep(20);
+    }
+    return c.got;
+  } finally {
+    setTimeout(() => { const i = downloadCatchers.indexOf(c); if (i >= 0) downloadCatchers.splice(i, 1); }, 5000);
+  }
+}
+
+/** Run `open` (which makes Construct ask for a file) and answer with `file` instead of a file picker. */
+export async function provideFile(open: () => void, file: File, ms = 1500): Promise<boolean> {
+  patchFiles();
+  let input: HTMLInputElement | null = null;
+  fileCatcher = (i) => void (input = i);
+  try {
+    open();
+    for (const end = performance.now() + ms; !input && performance.now() < end; ) await sleep(20);
+  } finally {
+    fileCatcher = null;
+  }
+  const target = input as HTMLInputElement | null;
+  if (!target) return false;
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  target.files = dt.files;
+  target.dispatchEvent(new Event("input", { bubbles: true }));
+  target.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}

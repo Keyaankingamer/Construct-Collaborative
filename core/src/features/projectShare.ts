@@ -18,7 +18,7 @@ import type { PropsReplay } from "./propsReplay.js";
 import { app } from "../app.js";
 import { SEL } from "../selectors.js";
 import { clickMenuPath, getDocTabs, getProjectFiles, getProjectName } from "../editor.js";
-import { every, h, log, quiet, sleep } from "../dom.js";
+import { catchDownload, every, h, log, quiet, sleep } from "../dom.js";
 import { snapshotProject } from "./structure.js";
 import { ADDON_ID } from "../addon.js";
 
@@ -145,36 +145,17 @@ export class ProjectShare {
   }
 
   /** Menu → Project → Save as → Download a copy, catching the .c3p in memory instead of saving it. */
-  private async capture(): Promise<Blob | null> {
-    const blobs: Blob[] = [];
-    let got: Blob | null = null;
-    const origURL = URL.createObjectURL;
-    const origClick = HTMLAnchorElement.prototype.click;
-    URL.createObjectURL = function (obj: Blob | MediaSource) {
-      if (obj instanceof Blob && /zip/.test(obj.type)) blobs.push(obj);
-      return origURL.call(URL, obj);
-    };
-    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
-      if (this.download?.toLowerCase().endsWith(".c3p") && blobs.length) {
-        got = blobs[blobs.length - 1];
-        return; // don't save it to the user's Downloads
-      }
-      return origClick.call(this);
-    };
-    try {
-      if (!(await clickMenuPath(["Project", "Save as", "Download a copy"]))) return null;
+  private capture(): Promise<Blob | null> {
+    return catchDownload(".c3p", async () => {
+      if (!(await clickMenuPath(["Project", "Save as", "Download a copy"]))) return false;
       // "Enter the name of the file to download": leave it empty (= project name) and confirm.
       let dlg: Element | null = null;
       for (let i = 0; i < 40 && !(dlg = document.querySelector(SEL.inputDialog)); i++) await sleep(50);
       const ok = dlg && [...dlg.querySelectorAll("button")].find((b) => b.textContent?.trim() === "OK");
-      if (!ok) return null;
+      if (!ok) return false;
       ok.click();
-      for (let i = 0; i < 600 && !got; i++) await sleep(100); // big projects take a while to zip
-      return got;
-    } finally {
-      URL.createObjectURL = origURL;
-      HTMLAnchorElement.prototype.click = origClick;
-    }
+      return true;
+    }, 60_000); // big projects take a while to zip
   }
 
   // ------------------------------------------------------------------ client
@@ -275,6 +256,8 @@ export class ProjectShare {
       this.layout.flushLocal();
       this.propsReplay.flushLocal();
       await this.propsReplay.suspendForProject();
+      this.layout.suspended = true;
+      this.layout.resetProject(); // drop creates still waiting for a layout of the old project
       await sleep(300);
       // Close what's open first (the user agreed in our prompt), so the download is the only
       // project. Construct closes without asking (verified r506.4); if it does ask, the user answers.
@@ -317,6 +300,7 @@ export class ProjectShare {
       this.client.rejoinFrom(info.seq);
       this.ui.toast(`You're on ${info.by}'s project "${info.name}".`, "#46A758");
     } finally {
+      this.layout.suspended = false;
       this.opening = false;
       this.propsReplay.resume();
     }

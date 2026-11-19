@@ -60,9 +60,6 @@ export class LayoutSync {
   private lastLayoutInput = 0;
   /** object types whose GetAllInstances throws (single-global plugins): skipped when scanning */
   private noInstances = new Set<string>();
-  // UNVERIFIED_UI: staged clipboard copies must not echo as ordinary local creates.
-  private stagedInstances = new Set<number>();
-  private instanceMutationDepth = 0;
   // local box selection being dragged (see marquee.ts)
   private drag: { layout: string; lx: number; ly: number; cx: number; cy: number; box: boolean | null; sent: boolean } | null = null;
 
@@ -341,7 +338,6 @@ export class LayoutSync {
         this.layouts.set(lay.GetName(), lay);
         if (lay.GetName() !== layout) continue;
         const uid = i.GetUID();
-        if (this.stagedInstances.has(uid)) continue;
         raw.set(uid, i);
         list.push({ uid, layout, layer: i.GetLayer?.()?.GetName() ?? "", objectType: name, t: readT(i) });
       }
@@ -350,8 +346,13 @@ export class LayoutSync {
   }
 
   private lastSelKey = "";
+  /** True while a downloaded project replaces the open one (projectShare.openFile): no scans and no
+   * remote ops. The room replays everything after the capture (rejoinFrom), so nothing is lost; without
+   * this, creates queued for the OLD project were applied to the new one as duplicates (live test). */
+  suspended = false;
+
   private poll() {
-    if (this.instanceMutationDepth) return;
+    if (this.suspended) return;
     const sdk = getSdk();
     const doc = getActiveDoc();
     if (!sdk || !this.client.live || !doc || doc.kind !== "layout" || !health.enabled("layout")) return;
@@ -504,14 +505,14 @@ export class LayoutSync {
   private setTransform(inst: SdkWorldInstance, t: Partial<Transform>) {
     if (t.x !== undefined || t.y !== undefined) inst.SetXY(t.x ?? inst.GetX(), t.y ?? inst.GetY());
     if (t.w !== undefined || t.h !== undefined) inst.SetSize(t.w ?? inst.GetWidth(), t.h ?? inst.GetHeight());
-    if (t.angle !== undefined) inst.SetAngle(t.angle);
+    if (t.angle !== undefined && t.angle !== inst.GetAngle()) inst.SetAngle(t.angle); // Tilemaps: "object not rotatable"
     if (t.opacity !== undefined) inst.SetOpacity?.(t.opacity);
     this.tracker.noteApplied(inst.GetUID(), readT(inst)); // echo suppression
   }
 
   private applyRemote(op: InstanceOp, sid: string) {
     const sdk = getSdk();
-    if (!sdk) return;
+    if (!sdk || this.suspended) return;
     const who = this.client.members.get(sid)?.user.name ?? "A collaborator";
     if (op.k === "inst.create") return this.applyCreate(sdk, op, who);
     if (op.k === "inst.snapshot") return this.applySnapshot(sdk, op, who);
@@ -555,24 +556,6 @@ export class LayoutSync {
   }
   noteLayerApplied(uid: number, layer: string) { this.tracker.noteLayerApplied(uid, layer); }
 
-  /** UNVERIFIED_UI: one tilemap swap at a time; suppress polling of its intermediate copies. */
-  async withInstanceMutation<T>(run: () => Promise<T>): Promise<T> {
-    this.instanceMutationDepth++;
-    try { return await run(); }
-    finally { this.instanceMutationDepth--; this.lastPoll = 0; }
-  }
-  stageInstance(uid: number) { this.stagedInstances.add(uid); }
-  noteReplacementDelete(uid: number, layout: string) { this.tracker.markRemoteDelete(uid, "tilemap update", layout); }
-  replaceInstance(gid: string, oldUid: number, inst: SdkWorldInstance) {
-    const layout = inst.GetLayout()?.GetName();
-    const layer = inst.GetLayer?.()?.GetName();
-    if (!layout || layer === undefined) throw new Error("Replacement has no layout/layer");
-    this.tracker.replace(gid, oldUid, { uid: inst.GetUID(), layout, layer, objectType: inst.GetObjectType().GetName(), t: readT(inst) });
-    this.stagedInstances.delete(inst.GetUID());
-    this.raw.delete(oldUid);
-    this.raw.set(inst.GetUID(), inst);
-    if (this.selProps?.uid === oldUid) this.selProps = null;
-  }
 
   /** A different project was opened (project sharing): forget instance ids and pending creates. */
   resetProject() {
@@ -580,7 +563,6 @@ export class LayoutSync {
     this.pendingCreates = [];
     this.layouts.clear();
     this.raw.clear();
-    this.stagedInstances.clear();
     this.ui.banner("inst-pending", null);
   }
 
@@ -613,12 +595,20 @@ export class LayoutSync {
     }
     const inst = ot.CreateWorldInstance(layer) as SdkWorldInstance | null;
     if (!inst) return;
-    inst.SetXY(op.t.x, op.t.y);
-    inst.SetSize(op.t.w, op.t.h);
-    inst.SetAngle(op.t.angle);
-    if (op.t.opacity !== undefined) inst.SetOpacity?.(op.t.opacity);
-    if (op.props) writeProps(inst, op.props, makeColor);
+    // Map it to the sender's gid FIRST: if anything below throws, an unmapped instance is reported
+    // back as a new local object and the copies re-create it at each other forever (live test with
+    // Tilemaps: 4 → 13 instances in seconds).
     this.tracker.adopt(op.gid, { uid: inst.GetUID(), layout: op.layout, layer: layer.GetName(), objectType: op.objectType, t: readT(inst) });
+    try {
+      inst.SetXY(op.t.x, op.t.y);
+      inst.SetSize(op.t.w, op.t.h);
+      if (op.t.angle !== inst.GetAngle()) inst.SetAngle(op.t.angle); // Tilemaps throw "object not rotatable"
+      if (op.t.opacity !== undefined) inst.SetOpacity?.(op.t.opacity);
+      if (op.props) writeProps(inst, op.props, makeColor);
+    } catch (e) {
+      console.warn(`[CC] new ${op.objectType} from ${who}: couldn't apply all its settings`, e);
+    }
+    this.tracker.noteApplied(inst.GetUID(), readT(inst)); // echo suppression for what did apply
   }
 
   private retryPendingCreates() {

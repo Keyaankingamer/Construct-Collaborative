@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.3";
+export const CORE_VERSION = "0.3.4";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -175,14 +175,23 @@ export interface ComponentsOp {
   kind: "behavior" | "effect";
   defs: ComponentDef[];
 }
-/** UNVERIFIED_UI: opaque single-instance tilemap clipboard, never arbitrary script/code. */
+/** Tiles painted on one tilemap instance (HANDOFF D37). Tile values are TMX gids as Construct's
+ *  "Save tilemap to ZIP file" writes them: 0 = empty, else tile index + 1, plus flip/rotate flag bits. */
 export interface TilemapOp {
   k: "inst.tilemap";
   objectType: string;
   layout: string;
   gid: string;
-  clipboard: string;
+  /** the sender's map size in tiles; indexes below are y * w + x */
+  w: number;
+  h: number;
+  /** changed cells, flat [index, tile, index, tile…] */
+  cells?: number[];
+  /** the whole map (row-major, w * h values), sent when the sender has nothing to diff against */
+  tiles?: number[];
 }
+/** Largest tilemap (in cells) that is synced. */
+export const TILEMAP_MAX_CELLS = 1 << 20;
 
 export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp;
 
@@ -267,6 +276,18 @@ export function isEventOp(op: Op): op is EventOp {
 }
 
 /** Minimal structural validation of an inbound client message (untrusted input). */
+function validTilemapOp(op: Record<string, unknown>): boolean {
+  const str = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 300;
+  const int = (v: unknown, max: number) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max;
+  const tile = (v: unknown) => int(v, 0xffffffff);
+  if (!str(op.objectType) || !str(op.layout) || !str(op.gid) || !int(op.w, TILEMAP_MAX_CELLS) || !int(op.h, TILEMAP_MAX_CELLS)) return false;
+  const n = (op.w as number) * (op.h as number);
+  if (n < 1 || n > TILEMAP_MAX_CELLS || (op.cells === undefined) === (op.tiles === undefined)) return false;
+  if (op.tiles !== undefined) return Array.isArray(op.tiles) && op.tiles.length === n && op.tiles.every(tile);
+  const c = op.cells;
+  return Array.isArray(c) && c.length > 0 && c.length % 2 === 0 && c.length <= 2 * n && c.every((v, i) => (i % 2 ? tile(v) : int(v, n - 1)));
+}
+
 export function parseClientMsg(raw: unknown): ClientMsg | null {
   if (!raw || typeof raw !== "object") return null;
   const m = raw as Record<string, unknown>;
@@ -298,8 +319,7 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
           names.add(d.name as string);
         }
       }
-      if (op.k === "inst.tilemap" && (!str(op.objectType) || !str(op.layout) || !str(op.gid) || !str(op.clipboard) ||
-        (op.clipboard as string).length > 2_000_000)) return null;
+      if (op.k === "inst.tilemap" && !validTilemapOp(op)) return null;
       return m as unknown as ClientMsg;
     }
     case "lock.acquire":

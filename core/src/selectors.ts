@@ -20,6 +20,24 @@ export const SEL = {
   confirmDialog: "dialog#confirmDialog",
   confirmCancel: "button.cancelConfirmButton",
   progressDialog: "dialog#progressDialog[open]", // "Opening..." while a project loads (r506.4)
+  // Tilemap bar (r506.4). It shares a tab group with the Layers bar and is only in the DOM while its
+  // tab is active; the tab and the pane caption read "Tilemap: <Type> UID <n>" for the selected tilemap.
+  tilemapBar: "#tilemapBar",
+  tilemapTabTitle: /^Tilemap: (.+) UID (\d+)$/,
+  paneTab: "ui-tab",
+  tilemapSave: 'ui-toolbar-button[title="Save tilemap to ZIP file"]', // silent download "<Type>_<uid>.zip": .tmx + .png
+  tilemapLoad: 'ui-toolbar-button[title="Load tilemap from TMX file"]',
+  // "Load Tilemap": map file (.tmx, required), layer dropdown, tile graphics image (required: "Missing
+  // image file"), tileset file (optional). Each "Choose a file" clicks a hidden <input type=file>.
+  loadTilemapDialog: "dialog#loadTilemapDialog",
+  loadTilemapMap: "button.mapButton",
+  loadTilemapGraphics: "button.tileGraphicsButton",
+  loadTilemapGo: "button.loadButton",
+  loadTilemapCancel: "button.cancelButton",
+  loadTilemapMapName: ".mapFilename", // shows the chosen file's name
+  loadTilemapGraphicsName: ".tileGraphicsFilename",
+  paneCaption: ".pane-caption-text",
+  undoRedo: '[title="Undo"], [title="Redo"]', // main toolbar (r506.4)
   missingAddonsDialog: "dialog#missingAddonsDialog[open]", // "Missing addons … Plugin <Name> (<ID>) by <Author>" [Close] (r506.4)
   // Start page / empty editor: links that create or open a project (r506.4)
   startPageProjectLinks: "a.createnew, a.openexamplebrowser",

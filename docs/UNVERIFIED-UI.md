@@ -8,7 +8,7 @@ Code marked `UNVERIFIED_UI` was written before it could be tested in a live Cons
 |---|---|---|
 | Behavior/effect add/remove | `core/src/features/experimental/componentsReplay.ts` | ✅ **Verified live** after fixing selectors from the real DOM (header row, see RESEARCH "Round 3 live verification"). Not yet tested: custom aliases (Rename), effect reordering (the row menu has no "Move up"; find how Construct reorders effects), a missing addon |
 | Dialog selectors | `UNVERIFIED_SEL` in `core/src/selectors.ts` | ✅ Behaviors/Effects dialogs, pickers, rows, footer and Add button match the live DOM. `nameInput` (rename prompt) is still unverified |
-| Tilemap clipboard replacement | `experimental/tilemapModel.ts`, `tilemapReplay.ts` | ❌ **Cannot work**: a selected tilemap puts nothing on the layout clipboard, and clipboard items have no UID. Capture is switched off (HANDOFF D34). Next route: the Tilemap bar's "Save tilemap to ZIP file" / "Load tilemap from TMX file" |
+| Tilemap painting | `features/tilemaps.ts`, `features/tilemapTmx.ts` | ✅ **Verified live** (0.3.4): Tilemap bar ZIP export → TMX import (HANDOFF D37). The clipboard swap (D34) was deleted. Not yet tested: tilemaps of different sizes on the two copies, a tilemap on a layout the receiver doesn't have open (queued until opened, like other instance edits) |
 
 ## Still to test for behaviors/effects
 1. Rename a behavior/effect (alias) on one copy: the receiver adds then renames through the generic input dialog (`SEL.inputDialog`, `UNVERIFIED_SEL.nameInput`).

@@ -25,7 +25,7 @@ import { getSdk, type SdkWorldInstance } from "../sdk.js";
 // UNVERIFIED_UI: new dialog routes are isolated here and in docs/UNVERIFIED-UI.md.
 import { UnverifiedComponentsReplay } from "./experimental/componentsReplay.js";
 import type { EditorAccess } from "./experimental/editorAccess.js";
-import { UnverifiedTilemapReplay } from "./experimental/tilemapReplay.js";
+import { TilemapSync } from "./tilemaps.js";
 
 type ReplayOp = PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | Extract<InstanceOp, { k: "inst.delete" | "inst.layer" }>;
 
@@ -159,7 +159,7 @@ export class PropsReplay {
   private lastPointer = 0;
   private barWait: { op: ReplayOp; since: number } | null = null;
   private components: UnverifiedComponentsReplay;
-  private tilemaps: UnverifiedTilemapReplay;
+  private tilemaps: TilemapSync;
 
   constructor(
     private client: CollabClient,
@@ -176,7 +176,7 @@ export class PropsReplay {
       setLayer: (uid, layout, layer) => this.applyLayer({ k: "inst.layer", gid: this.layout.gidOf(uid), layout, layer }),
     };
     this.components = new UnverifiedComponentsReplay(client, access);
-    this.tilemaps = new UnverifiedTilemapReplay(client, ui, layout, access);
+    this.tilemaps = new TilemapSync(client, ui, layout, access);
     document.addEventListener(
       "change",
       (e) => {
@@ -205,10 +205,8 @@ export class PropsReplay {
     every(300, () => quiet(this.flush()));
     every(250, () => this.watchIvarsDialog());
     every(250, () => this.components.capture());
-    // Tilemap capture is OFF (D34): in r506.4 a selected tilemap copies nothing to the layout
-    // clipboard (live test), so the copy/paste swap can never work and only showed a false
-    // warning. Next route: the Tilemap bar's "Save tilemap to ZIP" / "Load tilemap from TMX".
-    // every(500, () => this.tilemaps.capture());
+    // Tilemap painting (D37): exported through the Tilemap bar once the user pauses.
+    every(400, () => this.tilemaps.tick());
     // Capture the final table even when the user edits and closes between timer ticks. Detached
     // dialogs retain their rows, so closing cannot discard the last committed edit.
     // Only the `open` attribute (and top-level insertions) are watched: a subtree childList
@@ -367,7 +365,7 @@ export class PropsReplay {
   }
   get pending(): number { return this.queue.items.length + (this.running ? 1 : 0); }
   get blocked(): boolean { return this.queue.paused; }
-  flushLocal() { this.watchIvarsDialog(); this.components.capture(); }
+  flushLocal() { this.watchIvarsDialog(); this.components.capture(); this.tilemaps.flushLocal(); }
   async suspendForProject() {
     this.suspended = true;
     this.queue.clear(); // cancel an in-flight replay, allowing its finally block to close its UI

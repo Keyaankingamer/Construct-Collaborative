@@ -335,6 +335,33 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ ⚠ **A synthetic Delete *key* goes to the pane Construct considers active, not the event target.** Dispatched at the Instances Bar after the Layers bar was last used, it opened "Delete layer … will also delete all the instances on it" (`dialog#confirmDialog`, buttons `.confirmButton` / `.cancelConfirmButton`). Use context-menu items for destructive replays.
 - ✅ **Behaviors** `dialog#behaviorsDialog` ("`<Type>` behaviors") and **Effects** `dialog#effectsDialog` ("`<Type>` effects"): `ui-table`, header row `ui-table-row[toprow]` *outside* `.table-scroll-container` (columns icon/name/type), rows inside it, footer "Add new behavior/effect". Row menu: Add behavior / Rename / Delete / Find all references… / Help. Pickers `dialog#addBehaviorDialog` / `dialog#addEffectDialog` (modal): `input[type=search].search`, `ui-iconviewitem` > `.iconViewItemText` (display name, e.g. "8 Direction", "Depth stripe"), `button.addButton` / `button.cancelButton`. Adding the same effect twice names it `DepthStripe2`. Add and remove replay correctly in the other copy.
 - ✅ **Layout clipboard** (synthetic `copy` on `.layoutScrollContainer`) works for the current layout selection, even when it was made through the Instances Bar. Format: `{"is-c3-clipboard-data":true,"type":"world-instances","items":[{type, properties, tags, instanceVariables, behaviors{name:{properties}}, effects{name:{isEnabled,parameters}}, world{x,y,width,height,originX,originY,color,z,angle}, instanceFolderItem, showing, locked}], "object-types":[{name, plugin-id, isGlobal, instanceVariables, behaviorTypes[{behaviorId,name}], effectTypes[{effectId,name}]}], "3d-models":[], "project-uid"}`. **Items carry no UID.**
-- ✅ **A selected Tilemap copies nothing** (empty clipboard), with or without painted tiles: whole-tilemap clipboard sync is impossible in r506.4. The Tilemap bar (tab "Tilemap: `<Type>` UID n") has tools Draw/Erase/Rectangle/Fill/Patch/Auto-tiling and **"Save tilemap to ZIP file" / "Load tilemap from TMX file"**: the likely route for tilemap sync (capture the download like project sharing; feed a `File` to the load input). 🧪 untested.
+- ✅ **A selected Tilemap copies nothing** (empty clipboard), with or without painted tiles: whole-tilemap clipboard sync is impossible in r506.4. The Tilemap bar route works instead: see "Tilemap bar and tilemap sync" below.
 - 🧪 Once, a project-bar object type label showed "." while the SDK name stayed "Text" (cause unknown, not reproduced). Replays no longer reselect a type that's already showing, so they don't depend on that label.
 - Test harness: `tools/cdp.mjs key` now knows Delete/Backspace/Tab. Trusted CDP clicks on the layout canvas (`clickxy`) are real input and safe; synthetic DOM mouse events there remain forbidden.
+
+## Tilemap bar and tilemap sync (2026-11-19, r506.4, two app copies) ✅
+- ✅ **Tilemap bar** `ui-pane#tilemapBar`. It shares a tab group with the Layers bar and is **only in the DOM while its tab is active**. Its tab and its caption (`.pane-caption-text`) read "Tilemap: `<Type>` UID `<n>`" for the selected tilemap, or just "Tilemap" otherwise. A full synthetic pointer + click sequence on the tab activates it; a bare `.click()` doesn't.
+- ✅ **Toolbar** `ui-toolbar-button[title=…]`: "Draw tiles (2)", "Erase tiles (3)", … "Save tilemap to ZIP file", "Load tilemap from TMX file".
+  - A bare `.click()` does nothing; a full synthetic pointer sequence works.
+  - Straight after the bar is shown or switched to another tilemap, clicks are ignored for a moment (works ~100 ms later).
+  - Showing the bar resets its tool to selection and forgets the chosen tile.
+- ✅ **Save tilemap to ZIP file** downloads `<Type>_<uid>.zip` with no prompt: `URL.createObjectURL(blob)` + `<a download>.click()`, so it can be caught in memory.
+  - It takes ~0.1–1.2 s: a worker zips it, and two `text/javascript` blobs are created first.
+  - The ZIP is **ZIP64** even for tiny files (sizes/offsets 0xFFFFFFFF, real values in ZIP64 extra fields and the ZIP64 end record).
+  - Contents: `<Type>_<uid>.tmx` (deflated) and `<Type>_<uid>.png` (stored, the tileset re-encoded).
+- ✅ **TMX format:**
+  - `<map orientation="orthogonal" width=W height=H tilewidth tileheight>`;
+  - one `<tileset>` with `<image>`;
+  - one `<layer>` with `<data encoding="csv">` holding W×H values: 0 = empty, otherwise tile index + 1 (Tiled gids).
+  - W×H follows the instance size / tile size (a 1708×960 tilemap with 32 px tiles → 53×30).
+- ✅ **Load tilemap from TMX file** opens `dialog#loadTilemapDialog`:
+  - `button.mapButton` → hidden `<input type=file accept=".tmx">` (fills `.mapFilename`);
+  - `select.layerDropdown`;
+  - `button.tileGraphicsButton` → `<input accept="image/*">` (fills `.tileGraphicsFilename`, **required**: without it, Load shows "Missing image file. Construct can not load a tilemap with out a valid image file");
+  - `button.tilesetButton` (optional), `button.loadButton`, `button.cancelButton`.
+  - The inputs are opened with `HTMLInputElement.prototype.click`, so a patched `click` can hand them a `File` (`input.files = DataTransfer.files` + `change`).
+  - Loading **replaces the tiles in place**: same UID, position, size and settings. The image given is the object's own (`IObjectType.GetImage().GetBlob()`), so the tileset is unchanged.
+- ✅ `IWorldInstance.SetAngle` **throws "object not rotatable" for Tilemaps.**
+- ✅ `IObjectType.CreateWorldInstance(layer)` returns the instance for Tilemaps (it is placed at 0,0).
+- ✅ **The editor SDK has no way to list layouts.** `IProject` has no `GetLayouts`; `SDK.UI` only has `ILayoutView` (reached from `Draw`) and `Util`. An `ILayout` is only reachable from an instance on it, so a layout with no objects can't receive SDK-created objects.
+- ✅ Inserting a Tilemap (Insert New Object) opens the image editor for its tileset; double-clicking a tilemap on the layout opens it too.

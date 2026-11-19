@@ -103,14 +103,6 @@ export class InstanceTracker {
     if (this.baselined.has(inst.layout)) this.snap.set(inst.uid, inst);
   }
 
-  /** UNVERIFIED_UI tilemap replacement: retain collaboration identity across Construct's new UID. */
-  replace(gid: string, oldUid: number, inst: TrackedInst): void {
-    this.snap.delete(oldUid);
-    this.pendingDeletes.delete(oldUid);
-    this.unmap(oldUid);
-    this.adopt(gid, inst);
-  }
-
   /** A remote transform was applied: update the snapshot so it isn't echoed back. */
   noteApplied(uid: number, t: Partial<Transform>): void {
     const prev = this.snap.get(uid);
