@@ -115,7 +115,19 @@ export function findLayoutPane(layout: string): Element | null {
 }
 
 /** Names of object types from the project bar (the SDK has no "list all types"). */
+let typeNamesCache: { at: number; names: string[] } | null = null;
+
+/** Object type names from the Project Bar. Cached for a second: the layout poll asks every 60 ms
+ *  while dragging, and a big project has hundreds of items. */
 export function getObjectTypeNames(): string[] {
+  const now = performance.now();
+  if (typeNamesCache && now - typeNamesCache.at < 1000) return typeNamesCache.names;
+  const names = readObjectTypeNames();
+  typeNamesCache = { at: now, names };
+  return names;
+}
+
+function readObjectTypeNames(): string[] {
   const names = new Set<string>();
   for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeObjectType}`)) {
     if (it.classList.contains("parentItem")) continue;
@@ -123,6 +135,13 @@ export function getObjectTypeNames(): string[] {
     if (n && n !== "Object types") names.add(n);
   }
   return [...names];
+}
+
+/** Identifies the open (active) project: name + project file. Changes when another project opens. */
+export function projectKey(): string | null {
+  const open = getOpenProjects();
+  const p = open.find((x) => x.active) ?? open[0];
+  return p ? p.key : null;
 }
 
 /** Bring a layout or event sheet to the front: click its tab, or double-click it in the project bar. */

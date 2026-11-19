@@ -35,5 +35,12 @@ describe("ViewGeometry (D43)", () => {
     expect(g.fov).toBeCloseTo(Math.PI / 3);
     expect(g.layout("Level")).toEqual({ projection: "perspective", vpX: 0.4, vpY: 0.5 });
     expect(g.layer("Level", "Objects")).toEqual({ px: 0.8, py: 1, inEditor: true });
+    // combined rows, as users usually edit them
+    g.noteSetting("layer", "Level", "BG", "Scroll & zoom", "Parallax", "30% x 40%");
+    g.noteSetting("layout", "Level", null, "Layout", "Vanishing point", "25%, 75%");
+    g.noteSetting("project", null, null, "Display", "Viewport size", "1920 x 1080");
+    expect(g.layer("Level", "BG")).toMatchObject({ px: 0.3, py: 0.4 });
+    expect(g.layout("Level")).toMatchObject({ vpX: 0.25, vpY: 0.75 });
+    expect(g.viewport).toEqual({ w: 1920, h: 1080 });
   });
 });

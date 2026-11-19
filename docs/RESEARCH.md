@@ -382,3 +382,34 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **Layer properties aren't in the SDK.** `ILayer` only has `GetName` and `GetLayout`. Parallax, scale rate, Z elevation and "Parallax in editor" (default off) are only shown in the properties bar when the layer is selected in the Layers bar. `ILayoutView` (GetZoomFactor, LayoutToClientDevice(x, y), GetLayout, GetActiveLayer, Refresh, SetDeviceTransform) has nothing per layer.
 - ✅ **Two open projects can have the same name** (e.g. two "New project"s). The document tab's title tells them apart by its "Project file:" line ("New project.c3p" vs "(none)"). Menu → Project → Close project closes the active project, so activate one of its tabs first.
 - ✅ A second F5 while a preview window was open opened another window (`window.open` again) in this test. 🧪 Construct may reuse an open preview window instead (owner saw "the preview didn't start" although it had); the check now treats an open preview window as started and waits up to 12 s.
+
+## Owner round 5 findings (2026-11-19, r506.4, two app copies)
+- ✅ **Project file contents (.c3p, a ZIP; entry names use backslashes on Windows):**
+  - `project.c3proj`: `properties.fov` (radians, π/4 = 45°), `zAxisScale`, top-level `viewportWidth` / `viewportHeight`;
+  - `layouts\<name>.json`: `projection`, `vpX` / `vpY`, `layers[]` with `parallaxX/Y`, `scaleRate`, `zElevation` (sub-layers in `subLayers`);
+  - `layouts\<name>.uistate.json`: `layers[].parallaxInEditor`.
+- ✅ The project has a **Field of view** setting (Display, default 45°). The editor's perspective uses it.
+- ✅ **"Parallax in editor"** (layer, Editor section, default off) shifts a layer by (1 − parallax) × (view centre − viewport size / 2). Checked within 0.4 px. **Scale rate** doesn't change editor drawing.
+- ✅ Combined rows: layer "Parallax" (`50% x 50%`), layout "Vanishing point", project "Viewport size". Their X/Y child rows are collapsed (hidden) by default. Setting the combined input with input + change events applies.
+- ✅ **Project / layout / layer subjects:**
+  - Clicking the project root or a layout in the Project Bar shows its properties: first sections "About/Colors/Startup/Display/Advanced/Editor" and "Layout/Effects/Editor".
+  - A layer in the Layers bar shows "Layer properties/Scroll & zoom/Appearance/Effects/Editor".
+  - Selected tree items have the `selected` attribute.
+  - **Clicking an already selected item doesn't re-show its properties; it starts an inline rename a moment later.** Clicking the tree's empty background deselects first.
+- ✅ **Layers bar:**
+  - `#layersBar` is only in the DOM while its tab is active (shared with the Tilemap bar).
+  - Item menu: Insert layer above / Insert sub-layer / Insert layer below / Rename / Delete (only with 2+ layers) / Project-wide changes / Show/hide / Lock/unlock / Find all references… / Help.
+  - A new layer starts in rename mode (`input.tree-edit-text`) with a default name ("Layer N"); Enter commits.
+  - A synthetic pointer drag on items reorders them.
+  - `ILayout.GetAllLayers()` lists layers bottom → top; the bar shows top → bottom.
+- ✅ **Behaviors dialog:**
+  - Rename edits the name cell in place (`input.table-edit-text` holds the old name; Enter commits). There's no prompt dialog.
+  - Rows aren't HTML5-draggable, but real and synthetic pointer drags reorder them.
+  - There's no "Move up" menu item.
+- ✅ **Project files (SDK):**
+  - `AddOrReplaceProjectFile(blob, path, kind)` takes kind general | sound | music | video | font | icon | script ("sounds", "file" → "invalid folder kind") and creates subfolders from the path.
+  - `IProjectFile`: GetName / GetPath / GetProject / GetBlob / GetSID. Paths: `media/…` (sound, music and video alike), `fonts/…`, `icons/…`, `scripts/project/…`, general files with no prefix.
+  - There's no listing or delete in the SDK.
+  - Project Bar: each fileGroup folder item ("Scripts", "Sounds", "Music", "Videos", "Fonts", "Icons & screenshots", "Files") is followed by a sibling `ui-treeitem-children` with its files.
+  - File item menu: Preview / Download / Duplicate / Rename / Delete / Cut / Copy / Paste / Copy path / Help. Delete asks "Delete from project" (`#confirmDialog`, `.confirmButton`).
+- ✅ Construct has no keyboard shortcut for Save as → Download a copy. Ctrl+S saves to the project's own location and doesn't hand over the bytes.

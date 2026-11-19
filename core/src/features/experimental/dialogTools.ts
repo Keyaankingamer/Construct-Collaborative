@@ -38,6 +38,25 @@ export async function closeOwnedDialog(d: Element | null): Promise<boolean> {
   }
   return until(() => !d.isConnected || !d.hasAttribute("open"), () => true);
 }
+/** Drag a table row (a dialog's, never the layout view's) to just above another row, with a
+ *  synthetic pointer sequence. Construct's ui-table reorders on it (verified r506.4: behaviors). */
+export async function dragRowAbove(src: Element, dst: Element) {
+  const a = src.getBoundingClientRect(), b = dst.getBoundingClientRect();
+  const x = a.x + Math.min(100, a.width / 2), y1 = a.y + a.height / 2, y2 = b.y + 4;
+  const o = (y: number, buttons: number) => ({ bubbles: true, cancelable: true, composed: true, button: 0, buttons, clientX: x, clientY: y, pointerId: 1, isPrimary: true, pointerType: "mouse" });
+  src.dispatchEvent(new PointerEvent("pointerdown", o(y1, 1)));
+  src.dispatchEvent(new MouseEvent("mousedown", o(y1, 1)));
+  for (let i = 1; i <= 10; i++) {
+    const y = y1 + ((y2 - y1) * i) / 10;
+    const t = document.elementFromPoint(x, y) ?? document.body;
+    t.dispatchEvent(new PointerEvent("pointermove", o(y, 1)));
+    t.dispatchEvent(new MouseEvent("mousemove", o(y, 1)));
+    await sleep(25);
+  }
+  const t = document.elementFromPoint(x, y2) ?? document.body;
+  t.dispatchEvent(new PointerEvent("pointerup", o(y2, 0)));
+  t.dispatchEvent(new MouseEvent("mouseup", o(y2, 0)));
+}
 export async function menuAction(cell: Element, label: string, current: () => boolean): Promise<boolean> {
   if (!current()) return false;
   const r = cell.getBoundingClientRect();

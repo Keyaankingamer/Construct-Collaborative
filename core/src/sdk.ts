@@ -58,8 +58,17 @@ export interface SdkObjectType {
   AddAnimation?(name: string, blob: Blob, w?: number, h?: number): Promise<SdkAnimation>;
   GetImage?(): SdkAnimationFrame | null;
 }
+export interface SdkProjectFile {
+  GetName(): string;
+  /** e.g. "icons/icon-16.png", "media/jump.webm", "fonts/x.woff2", "readme.txt" (r506.4) */
+  GetPath(): string;
+  GetBlob(): Promise<Blob> | Blob;
+}
 export interface SdkProject {
   GetName(): string;
+  GetProjectFileByName(name: string): SdkProjectFile | null;
+  /** kind: general | sound | music | video | font | icon | script; path relative to the kind's root */
+  AddOrReplaceProjectFile(blob: Blob, path: string, kind?: string): void;
   GetObjectTypeByName(n: string): SdkObjectType | null;
   GetInstanceByUID(uid: number): unknown;
 }

@@ -285,9 +285,13 @@ export class LayoutSync {
 
   // ------------------------------------------------------------------ overlay
   private draw() {
+    this.readViews(); // also used by the box-selection hit test
+    // Nothing to draw (alone, no ✕ markers): don't rebuild the overlay every frame.
+    if (!this.client.live || !health.enabled("layout") || (!this.client.members.size && !this.tracker.pendingDeletes.size)) {
+      if (this.overlay.childElementCount) this.overlay.replaceChildren();
+      return;
+    }
     this.overlay.replaceChildren();
-    this.readViews();
-    if (!this.client.live || !health.enabled("layout")) return;
     for (const pane of document.querySelectorAll(SEL.layoutPane)) {
       const wrap = pane.querySelector(SEL.layoutScroll) ?? pane.querySelector(SEL.layoutCanvasWrap);
       if (!wrap || !isVisible(wrap)) continue;
@@ -429,6 +433,9 @@ export class LayoutSync {
     const { list, raw } = this.instancesOn(sdk, doc.name);
     this.raw = raw;
     this.syncSelectedProps(doc.name, inst, uid);
+    // Layer changes first (owner round 5): a renamed layer must reach others before anything that
+    // refers to its new name, and its instances didn't move.
+    this.beforeScan?.(doc.name);
     const ops = this.tracker.scan(doc.name, list);
     for (const op of ops) {
       if (op.k === "inst.create") {
@@ -629,6 +636,18 @@ export class LayoutSync {
     return this.tracker.uidOf(gid);
   }
   noteLayerApplied(uid: number, layer: string) { this.tracker.noteLayerApplied(uid, layer); }
+/** Run before each instance scan of the open layout (layer sync). */
+  beforeScan: ((layout: string) => void) | null = null;
+  /** A layer was renamed (here or by a collaborator): update instance tracking, no layer ops. */
+  renameLayer(layout: string, from: string, to: string) { this.tracker.renameLayer(layout, from, to); }
+  /** A layout's layer names, bottom → top (null until we have its ILayout). */
+  layerNames(layout: string): string[] | null {
+    try {
+      return this.layouts.get(layout)?.GetAllLayers().map((l) => l.GetName()) ?? null;
+    } catch {
+      return null;
+    }
+  }
 
 
   /** A different project was opened (project sharing): forget instance ids and pending creates. */

@@ -77,23 +77,21 @@ export type AxisSample = [number, number];
  */
 export function fitView(xs: AxisSample[], ys: AxisSample[], shown: number): { zoom: number; mx: number; my: number } | null {
   if (!xs.length || !ys.length || !(shown > 0)) return null;
-  const stats = (s: AxisSample[]) => {
-    const ml = s.reduce((a, p) => a + p[0], 0) / s.length;
-    const mX = s.reduce((a, p) => a + p[1], 0) / s.length;
-    let num = 0, den = 0, lo = Infinity, hi = -Infinity;
-    for (const [l, X] of s) {
-      num += (l - ml) * (X - mX);
-      den += (l - ml) ** 2;
-      lo = Math.min(lo, l);
-      hi = Math.max(hi, l);
-    }
-    return { num, den, span: hi - lo };
-  };
-  const a = stats(xs), b = stats(ys);
+  // Robust slope: the median of the slopes between sample pairs at least 50 layout units apart on
+  // either axis. The readout lags the pointer a frame, so a sample can pair a new position with an
+  // old reading; a least-squares fit was pulled to the clamp by one such outlier (live test).
+  const slopes: number[] = [];
+  for (const s of [xs, ys])
+    for (let i = 0; i < s.length; i++)
+      for (let j = i + 1; j < s.length; j++) {
+        const dl = s[j][0] - s[i][0];
+        if (Math.abs(dl) >= 50) slopes.push((s[j][1] - s[i][1]) / dl);
+      }
   let zoom = shown;
-  if (Math.max(a.span, b.span) >= 100 && a.den + b.den > 0) {
-    const fit = (a.num + b.num) / (a.den + b.den);
-    zoom = Math.min(shown + 0.005, Math.max(shown - 0.005, fit));
+  if (slopes.length) {
+    const v = slopes.sort((a, b) => a - b);
+    const med = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
+    zoom = Math.min(shown + 0.005, Math.max(shown - 0.005, med));
   }
   return { zoom, mx: medianRounded(xs.map(([l, X]) => X / zoom - l)), my: medianRounded(ys.map(([l, Y]) => Y / zoom - l)) };
 }

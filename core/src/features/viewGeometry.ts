@@ -7,7 +7,7 @@ import { readZipEntries } from "./tilemapTmx.js";
 
 export interface LayoutGeo { projection: string; vpX: number; vpY: number }
 export interface LayerGeo { px: number; py: number; inEditor: boolean }
-export type SettingScope = "project" | "layout" | "layer";
+import type { SettingScope } from "@cc/shared";
 
 const DEFAULT_LAYOUT: LayoutGeo = { projection: "perspective", vpX: 0.5, vpY: 0.5 };
 const DEFAULT_LAYER: LayerGeo = { px: 1, py: 1, inEditor: false };
@@ -85,6 +85,17 @@ export class ViewGeometry {
     const sec = section.toLowerCase();
     const pct = (v: string | boolean) => parseFloat(String(v)) / 100;
     const n = parseFloat(String(value));
+    // Combined rows ("Parallax" = "50% x 50%", "Vanishing point" = "50%, 50%", "Viewport size" =
+    // "854 x 480"): the X / Y child rows are collapsed by default, so users edit these.
+    const pair = String(value).match(/-?[\d.]+/g)?.map(Number);
+    if (pair?.length === 2 && pair.every(Number.isFinite)) {
+      const [a, b] = pair;
+      if (scope === "project" && sec === "display" && label === "Viewport size" && a > 0 && b > 0) return void (this.viewport = { w: a, h: b });
+      if (scope === "layout" && layout && sec === "layout" && label === "Vanishing point")
+        return void this.layouts.set(layout, { ...this.layout(layout), vpX: a / 100, vpY: b / 100 });
+      if (scope === "layer" && layout && layer && sec === "scroll & zoom" && label === "Parallax")
+        return void this.layers.set(key(layout, layer), { ...this.layer(layout, layer), px: a / 100, py: b / 100 });
+    }
     if (scope === "project" && sec === "display") {
       if (label === "Field of view" && Number.isFinite(n) && n > 0 && n < 180) this.fov = (n * Math.PI) / 180;
       if (label === "Width" && n > 0) this.viewport = { ...this.viewport, w: n };

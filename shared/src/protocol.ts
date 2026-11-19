@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.6";
+export const CORE_VERSION = "0.3.7";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -140,9 +140,16 @@ export type NoticeOp = { k: "struct.notice"; what: string };
 
 /** A properties-bar edit replayed on everyone's editor (D30): row = section title + label + nth
  *  occurrence; target = an instance (layout + gid) or, with gid null, the object type itself. */
+/** Settings that aren't an object's: the project's, a layout's or a layer's (owner round 5). */
+export type SettingScope = "project" | "layout" | "layer";
+
 export interface PropsSetOp {
   k: "props.set";
+  /** "" for scoped settings */
   objectType: string;
+  /** set for project / layout / layer settings; then `layout` (layout, layer) and `layer` say which */
+  scope?: SettingScope;
+  layer?: string | null;
   layout: string | null;
   gid: string | null;
   section: string;
@@ -175,6 +182,8 @@ export interface ComponentsOp {
   objectType: string;
   kind: "behavior" | "effect";
   defs: ComponentDef[];
+  /** renames made in the dialog (Rename keeps a behavior's settings; delete + add wouldn't) */
+  renames?: { from: string; to: string }[];
 }
 /** Tiles painted on one tilemap instance (HANDOFF D37). Tile values are TMX gids as Construct's
  *  "Save tilemap to ZIP file" writes them: 0 = empty, else tile index + 1, plus flip/rotate flag bits. */
@@ -194,7 +203,26 @@ export interface TilemapOp {
 /** Largest tilemap (in cells) that is synced. */
 export const TILEMAP_MAX_CELLS = 1 << 20;
 
-export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp;
+/** Project file folders synced live (owner round 5): the AddOrReplaceProjectFile kinds. */
+export type FileKind = "general" | "sound" | "music" | "video" | "font" | "icon";
+export const FILE_KINDS: readonly FileKind[] = ["general", "sound", "music", "video", "font", "icon"];
+/** A project file added / replaced (content in the blob store under `hash`) or deleted. */
+export type FileOp =
+  | { k: "file.put"; kind: FileKind; name: string; path: string; hash: string; size: number; mime: string }
+  | { k: "file.delete"; kind: FileKind; name: string };
+
+/** A layout's layers changed (owner round 5). `layers` is the full list afterwards, bottom → top
+ *  (ILayout.GetAllLayers order); the rest says what changed, so concurrent additions elsewhere survive. */
+export interface LayersOp {
+  k: "layout.layers";
+  layout: string;
+  layers: string[];
+  added: string[];
+  deleted: string[];
+  renames: { from: string; to: string }[];
+}
+
+export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | FileOp | LayersOp;
 
 export interface MemberState {
   sessionId: string;
@@ -319,8 +347,20 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
             (d.name as string).length > 160 || (d.addon as string).length > 160 || names.has(d.name as string)) return null;
           names.add(d.name as string);
         }
+        if (op.renames !== undefined && (!Array.isArray(op.renames) || op.renames.length > 128 ||
+          !op.renames.every((r) => r && typeof r === "object" && str((r as Record<string, unknown>).from) && str((r as Record<string, unknown>).to)))) return null;
       }
       if (op.k === "inst.tilemap" && !validTilemapOp(op)) return null;
+      if (op.k === "layout.layers") {
+        const names = (v: unknown) => Array.isArray(v) && v.length <= 200 && v.every((n) => typeof n === "string" && n.length > 0 && n.length <= 200);
+        if (typeof op.layout !== "string" || !op.layout || !names(op.layers) || !names(op.added) || !names(op.deleted) || !Array.isArray(op.renames) ||
+          !op.renames.every((r) => r && typeof r === "object" && typeof (r as Record<string, unknown>).from === "string" && typeof (r as Record<string, unknown>).to === "string")) return null;
+      }
+      if (op.k === "file.put" || op.k === "file.delete") {
+        const s = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
+        if (!FILE_KINDS.includes(op.kind as FileKind) || !s(op.name, 300)) return null;
+        if (op.k === "file.put" && (!s(op.path, 600) || !s(op.hash, 128) || typeof op.mime !== "string" || !Number.isSafeInteger(op.size))) return null;
+      }
       return m as unknown as ClientMsg;
     }
     case "lock.acquire":

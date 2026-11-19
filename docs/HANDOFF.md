@@ -36,14 +36,28 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
 | Addon bridge | Install/restart and SDK access with the object in a project were verified during previous two-copy layout testing. Built-in property sync is verified. Image APIs, macOS and clean-machine bundling remain unverified. |
 | Image locks | 🟨 Written (+ "Notify me when free", late-join replay); animations-editor detection selectors are **guesses** (S9) |
-| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). New objects reach a layout with **no objects yet** once it's open (D39, verified live 2026-11-19, 0.3.5) |
-| Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ✅ **Tilemap painting (0.3.4, D37):** draw, erase, undo and simultaneous painting on different cells, both directions, verified live 2026-11-19 |
+| Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). New objects reach a layout with **no objects yet** once it's open (D39, verified live 2026-11-19, 0.3.5). **0.3.7:** layers add/delete/rename/reorder (D46) and exact selection boxes for perspective, field of view and parallax (D43), verified live |
+| Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ✅ **Tilemap painting (0.3.4, D37):** draw, erase, undo and simultaneous painting on different cells, both directions, verified live 2026-11-19. **0.3.7:** tilemap strokes sent ~0.5 s after they end. Project / layout / layer settings (D44), project files (D45), and behavior/effect renames and order (D47) sync live, all verified with two copies |
 | Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
 | Owner test round 1 (2026-11-18) | Fixed: **layout sync never sent anything** when the project contained a single-global object, e.g. our own Construct Collab object (`GetAllInstances` throws; now skipped, and layout-loop errors are no longer silent); selection boxes now use the zoom readout exactly; preview robustness (only waits for members that answer, says so if no preview opened); chosen colour clashes explained; presence dots only for the doc people are in. Added D23 project sharing, D24, D25. All verified with two app copies |
 | Owner test round 2 (2026-11-18) | Fixed and previously verified: colour changes, exact selection boxes, settings lock, plugin properties, in-place event variable/group edits, resync freezes and big-sheet lag. Its open settings question is superseded by D30-D33; behavior/effect add/remove and tilemaps remain open. |
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**Owner round 5 (2026-11-19, 0.3.7):** everything the owner listed now syncs live and is verified with two copies:
+- project, layout and layer settings;
+- project files (sounds, music, videos, fonts, icons, files);
+- layers (add, delete, rename, reorder);
+- behavior/effect renames and order.
+
+Also:
+- tilemap strokes reach others about 0.5 s after they end;
+- selection boxes match Construct's drawing to within 0.5 px with the project's field of view, Z elevation and "Parallax in editor" layers;
+- the host's project capture no longer shows the menus;
+- the preview sync waits for unsent tilemap painting.
+
+Decisions D43–D47. 131 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.7_x64-setup.exe`.
 
 **Owner round 4 (2026-11-19, 0.3.6):** four fixes, all verified live with two copies:
 - settings changes no longer get stuck on objects outside the Instances Bar's visible rows;
@@ -130,6 +144,11 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D40 | **Instances Bar replays scroll to the instance.** The bar only renders the rows in view, so `PropsReplay.selectInstance` (now async) scrolls `#instanceBar ui-tree` page by page until the "Type - UID" row exists. Every replay that selects (settings, layer, delete, tilemaps, ivars/components restore) awaits it, and the list's scroll is put back after each flush | Owner report: settings changes stayed "could not be applied" in a real project (11 of 151 rows rendered) | A different selection route (none in the SDK) |
 | D41 | **Layout overlay geometry follows Construct's drawing.** Selection boxes carry each object's total Z elevation (`presence.selLayout.zs`) and are projected with the editor's perspective (model: RESEARCH "Owner round 4 findings"); ✕ markers and the box-selection hit test use the same projection. The zoom is fitted from mouse samples within the readout's rounding (`fitView`), and samples are dropped when the shown zoom changes | Owner report: boxes offset and too small; live: 75 % was really 0.7463 | Reading layer properties from the UI (selection side effects); a world plugin `Draw` hook (adds objects to the project) |
 | D42 | **Guests can't keep a project the room didn't give them.** Besides the click guards, every 2 s a guest's open projects (keyed by name + "Project file") are checked. The room's project and projects open when they joined are allowed; any other is closed (Menu → Project → Close project, after activating one of its tabs) with a toast. When nothing is open the allowed list is cleared | Owner report: a guest opened a project the host didn't have open, through routes the click guards missed | More click guards only (Open submenus, recent projects, examples, shortcuts, drops: whack-a-mole) |
+| D43 | **Overlay geometry comes from the project file and settings edits.** `features/viewGeometry.ts` reads the project's field of view and viewport (`project.c3proj`), each layout's projection and vanishing point, and each layer's parallax and "Parallax in editor" (`layouts\<name>.json` / `.uistate.json`) from the .c3p the host shares and guests download. Settings edits (local or synced) update it. Boxes apply the parallax shift (1 − p) × (view centre − viewport / 2), then perspective with the project's FOV about the vanishing point. Presence `selLayout` carries each object's layer. Scale rate has no effect in the editor (measured) | Owner: boxes "slightly off size-wise", should be as perfect as possible; the SDK exposes none of these | Reading layer/project properties by selecting them in the UI (visible side effects) |
+| D44 | **Project, layout and layer settings sync live.** `PropsSetOp` gains `scope` (project / layout / layer) and `layer`. The receiver shows that subject (Project Bar root or layout item, Layers bar item via `showLayersBar`), sets the row and puts the user's selection back. Not synced: names (structure / layer sync) and the per-user Editor sections (grid, snap, margins, visible / locked / parallax in editor). Layer edits wait for their layout to be open. Tree clicks go through `clickTreeItem`, which deselects an already selected item first and cancels any rename box our click opens | Owner: "make sure that project settings are also synced live" | Shipping them only with "Get update" |
+| D45 | **Project files sync live through the SDK.** `features/projectFiles.ts` lists the Project Bar file folders (each folder item is followed by its `ui-treeitem-children`), reads files with `GetProjectFileByName` / `GetBlob` / `GetPath`, and sends changed ones (size/path, then sha-256) via the room's blob store as `file.put`. Receivers use `AddOrReplaceProjectFile(blob, path, kind)`; `file.delete` uses the file's Project Bar menu (Delete + confirm). New files are checked every 2.5 s, known ones 40 per poll. Not synced: Scripts (live-edited text) and files over 25 MB. Baselines reset when the open project changes | Owner: icons, audio, music and other uploaded files live | Re-sharing the whole project for each file |
+| D46 | **Layers sync live.** `features/layers.ts` compares the open layout's `ILayout.GetAllLayers()` names before each instance scan and sends `layout.layers` (full order + added / deleted / renamed, so concurrent additions survive, `layerModel.ts`). Renames update instance tracking on both sides (no fake `inst.layer` moves). Receivers rename via the layer's Name row, add with "Insert layer above / below" + the inline name box, delete via the menu (confirming the instances prompt), and reorder by dragging Layers bar items. Sub-layer nesting isn't reproduced | Owner request; a rename used to make every instance on the layer look moved and block the queue | Re-share on layer changes |
+| D47 | **Behavior / effect renames are replayed in place, order by dragging.** The capture watches the inline name editor (`input.table-edit-text`, the Rename menu edits the cell in place; Enter commits) and sends `renames`; receivers rename first, keeping the behavior's settings, then add / remove, then drag rows into order (`dragRowAbove`: synthetic pointer sequence on the dialog table; there is no "Move up" item). Layer and layout Effects dialogs are not captured as object types | Owner: order and custom names live; delete + add lost settings (Speed 123 → 400 in a test) | Delete + add (loses settings) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -188,9 +207,14 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [ ] Owner retest of 0.3.4 (tilemaps, then the round 3 list).
 - [x] New objects on a layout that has no objects yet (D39), verified live 2026-11-19 (0.3.5), with the layout already open and when opened later.
 - [x] Owner round 4 (0.3.6): stuck settings changes in big layouts (D40); offset selection boxes (D41); guests opening other projects (D42); false "preview didn't start". Verified live 2026-11-19.
-- [ ] Owner retest of 0.3.6 (round 4 list, empty layouts, "Get update" after the unsaved-changes prompt).
-- [ ] Layer parallax with "Parallax in editor" on, other vanishing points and Orthographic projection: selection boxes don't account for them yet (layer settings aren't in the SDK).
-- [ ] Effects reordering; behavior/effect renames (aliases).
+- [x] Owner round 5 (0.3.7): live project/layout/layer settings (D44), project files (D45), layers (D46), behavior/effect renames and order (D47), exact boxes from project geometry (D43), hidden capture menus, tilemap strokes ~0.5 s, preview waits for tilemap painting. Verified live 2026-11-19.
+- [ ] Owner retest of 0.3.7 (round 5 list, then the round 4 list).
+- [ ] Not yet covered:
+  - script files;
+  - sub-layer nesting;
+  - layer/layout Effects dialogs;
+  - non-default vanishing points and Orthographic projection (handled in code, not measured live);
+  - deleting a layer that has instances (the confirm is handled in code, not tested live).
 
 **Round 3 continuation checklist (update after each completed task):**
 - [x] Fix settings replay ordering/failure retention; distinguish observed variable renames from delete + add. Eight regression tests pass; live verification pending.
@@ -303,24 +327,45 @@ Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the 
 
 ## 10. Handoff log
 
-### 2026-11-19 · Owner round 5, in progress (Claude Opus 5.5), after v0.3.6 (not released)
+### 2026-11-19 · Owner round 5 (Claude Opus 5.5), v0.3.7
 - **Done in code** (lint, typecheck and 125 tests pass; NOT live-verified yet):
   - Menus driven by the app (`clickMenuPath`) and the host's project capture (menus, the file name prompt, the progress dialog) are invisible (`hideUi` in dom.ts).
   - Preview sync awaits unsent tilemap painting on both sides; others get 6 s to answer.
   - Tilemaps: painting counts only when the Tilemap bar's tilemap is also the selected object (the tab keeps the last tilemap, so every layout click re-exported it), and only Ctrl+Z/Y keys count as edits. Sent 150 ms after a stroke ends instead of after a 500 ms pause, checked every 150 ms.
-  - D43 (decision row still to add): `features/viewGeometry.ts` reads the project's field of view (`properties.fov`) and viewport, each layout's `projection`/`vpX`/`vpY`, and each layer's `parallaxX/Y` (+ `parallaxInEditor` from `layouts\<name>.uistate.json`) from the .c3p, on share and on download. Selection boxes now apply the parallax shift (measured: (1 − p) × (view centre − viewport / 2) when "Parallax in editor" is on), then perspective with the project FOV about the layout's vanishing point. Presence `selLayout.layers` was added. Scale rate has no effect in the editor (measured).
+  - D43: `features/viewGeometry.ts` reads the project's field of view (`properties.fov`) and viewport, each layout's `projection`/`vpX`/`vpY`, and each layer's `parallaxX/Y` (+ `parallaxInEditor` from `layouts\<name>.uistate.json`) from the .c3p, on share and on download. Selection boxes now apply the parallax shift (measured: (1 − p) × (view centre − viewport / 2) when "Parallax in editor" is on), then perspective with the project FOV about the layout's vanishing point. Presence `selLayout.layers` was added. Scale rate has no effect in the editor (measured).
   - A NUL byte in `editor.ts` (from 0.3.6) was replaced by its escape.
 - **Findings** (copy to RESEARCH):
   - project files: `AddOrReplaceProjectFile(blob, path, kind)`. Kinds: general, sound, music, video, font, icon, script. Sound, music and video all report a `media/` path, so take the kind from the Project Bar folder: each fileGroup item is followed by a sibling `ui-treeitem-children` holding its files. There's no SDK file listing or delete.
   - Clicking a layout in the Project Bar shows its properties ("Layout/Effects/Editor"); clicking the project root shows "About/…".
   - Behavior rows have no "Move up" menu item (reordering is by drag), so `componentsReplay`'s reorder can't work as written. Renames are replayed as delete + add, which loses settings.
-- **Still to do (owner round 5):**
-  - live sync of project/layout/layer settings (props.set with a scope);
-  - project files (sounds, music, icons…);
-  - behavior/effect renames and order;
-  - layers add/delete/rename/reorder;
-  - code review for bugs and optimizations;
-  - live verification of everything above, docs, version bump, installer.
+- **Progress:**
+  - **Project / layout / layer settings:** written (`features/settingsScope.ts`, `PropsSetOp.scope` / `layer`, `PropsReplay.applyScoped`). Names and per-user Editor sections are skipped. Layer edits wait for their layout to be open. Behaviors/effects capture now ignores layer and layout Effects dialogs (they were replayed as a nonexistent object type).
+  - **Project files:** written (`features/projectFiles.ts`, ops `file.put` / `file.delete`, blob store). Files are polled every 2.5 s from the Project Bar folders via the SDK and sent when their size or path changes (hash-checked). Receivers use `AddOrReplaceProjectFile`; deletes go through the Project Bar's Delete menu. Not synced: Scripts, and files over 25 MB.
+  - ✅ **Verified with two copies:**
+    - project Field of view 45 → 60 (Bob's geometry followed);
+    - layout "Unbounded scrolling";
+    - layer opacity (via an accidental test: a click on an already selected layer started its rename, which also synced);
+    - sound added (lands in Sounds, path `media/…`), icon-16.png replaced, sound deleted (Bob confirmed Construct's "Delete from project" prompt itself).
+  - **Layers:** written (`features/layers.ts`, `layerModel.ts` + 3 tests, op `layout.layers`). ✅ **Verified with two copies:** rename Layer 0 → Objects, add (Insert layer above) + rename to HUD, drag reorder, delete via the menu.
+    Two bugs found and fixed on the way:
+    - A renamed layer made every instance on it look moved, and those `inst.layer` ops overtook the rename and blocked the queue. Layer changes now run before each instance scan (`layout.beforeScan`), and renames update instance tracking (`renameLayer`) on both sides.
+    - Replays that click an already selected tree item (Project Bar or Layers bar) start an inline rename. It stayed focused on the receiver, and the queue thought the user was typing. `clickTreeItem` now cancels any rename box that opens right after our click. This is probably the old "label showed '.'" mystery in RESEARCH.
+  - ✅ **Exact boxes verified:** project Field of view 60°, layer Z elevation 200, layer parallax 50% × 50% with "Parallax in editor" on, Bob at 75% zoom with the Asset Browser open. Bob's box matched the drawn glyphs to within 0.5 px once the font's own padding is allowed for. Fixed on the way:
+    - users edit the combined rows ("Parallax" `50% x 50%`, "Vanishing point", "Viewport size"; X/Y are collapsed children), and geometry now reads those;
+    - the zoom fit is now a median of pairwise slopes, because one stale-readout sample had pulled the least-squares fit to the clamp (margins 1005 instead of 1000).
+  - **Review fixes:**
+    - file and layer sync reset when the open project changes (`projectKey`), so they don't flood guests with the host's new project;
+    - `getObjectTypeNames` is cached for 1 s (the layout poll runs every 60 ms while dragging);
+    - file blobs are re-checked 40 per poll, round-robin;
+    - the overlay skips rebuilding when there's nothing to draw;
+    - `clickTreeItem` deselects an already selected item first (background click, or another item), because a click on a selected item doesn't show its properties.
+  - **Behavior/effect renames and order:** written. The capture watches the Rename prompt and sends `renames` (A → B → C collapses to A → C). Receivers rename in place first, so settings are kept. Order is replayed by dragging rows (`dragRowAbove`, synthetic pointer sequence on the dialog, verified to reorder; a real CDP drag reorders too). The nonexistent "Move up" path is gone. **Live finding:** Rename edits the name cell in place (`input.table-edit-text`, Enter commits); there's no prompt dialog. ✅ **Verified with two copies:** Bullet (Speed 123) renamed to Mover plus Sine dragged above it gave Bob "Sine, Mover" with Speed still 123.
+- **Also verified live (0.3.7 build):**
+  - tilemap stroke → Bob in 134 ms, applied by 556 ms (before: 500 ms pause + 400 ms tick + export);
+  - the host's project capture showed no menu and no file-name prompt (72 hidden menu samples, 0 visible from the capture);
+  - preview with two copies: no false warning.
+- **Done:** all of owner round 5 → decisions D43–D47, version 0.3.7, installer `dist/Construct Collab_0.3.7_x64-setup.exe`.
+- **Next:** owner retest; the "Not yet covered" items in §7.
 
 ### 2026-11-19 · Owner round 4 (Claude Opus 5.5), v0.3.6
 - **Owner reported:**

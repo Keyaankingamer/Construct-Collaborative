@@ -114,6 +114,11 @@ export class InstanceTracker {
     if (prev) this.snap.set(uid, { ...prev, layer });
   }
 
+  /** A layer was renamed: its instances didn't move, so don't report them as layer changes. */
+  renameLayer(layout: string, from: string, to: string): void {
+    for (const [uid, s] of this.snap) if (s.layout === layout && s.layer === from) this.snap.set(uid, { ...s, layer: to });
+  }
+
   /** Order-independent fingerprint of a layout's instances (gid, type, layer, rounded transform). */
   digest(list: TrackedInst[]): { hash: string; count: number } {
     const rows = list.map((i) => this.snapshotOf(i)).map((s) => [s.gid, s.objectType, s.layer, ...KEYS.map((k) => round(s.t[k] ?? 0))].join("|"));

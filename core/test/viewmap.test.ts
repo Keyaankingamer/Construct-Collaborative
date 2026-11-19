@@ -79,6 +79,12 @@ describe("fitView", () => {
   it("uses the shown zoom until the samples span enough", () => {
     expect(fitView(xs.slice(0, 1), ys.slice(0, 1), 0.75)!.zoom).toBe(0.75);
   });
+  it("ignores a sample paired with a stale readout", () => {
+    const bad: [number, number][] = [...xs.slice(0, 5), [804, (1000 + 268) * real]]; // new position, old reading
+    const f = fitView(bad, ys, 0.75)!;
+    expect(f.zoom).toBeCloseTo(real, 3);
+    expect([f.mx, f.my]).toEqual([1000, 1000]);
+  });
   it("stays within the readout's rounding", () => {
     const far = pts.map(([x]) => [x, (1000 + x) * 0.7] as [number, number]);
     expect(fitView(far, far, 0.75)!.zoom).toBe(0.745);

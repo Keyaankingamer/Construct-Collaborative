@@ -9,7 +9,7 @@
 //   needed) or the object type in the project bar, set the same row, then put the user's own
 //   selection back. Selection changes apply synchronously, so it all happens within one task and
 //   nothing flickers on screen.
-import type { ComponentsOp, InstanceOp, IvarDef, IvarRename, IvarsOp, PropsSetOp, TilemapOp } from "@cc/shared";
+import type { ComponentsOp, InstanceOp, IvarDef, IvarRename, IvarsOp, LayersOp, PropsSetOp, TilemapOp } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import type { UI } from "../ui/ui.js";
 import type { LayoutSync } from "./layout.js";
@@ -26,8 +26,11 @@ import { getSdk, type SdkWorldInstance } from "../sdk.js";
 import { UnverifiedComponentsReplay } from "./experimental/componentsReplay.js";
 import type { EditorAccess } from "./experimental/editorAccess.js";
 import { TilemapSync } from "./tilemaps.js";
+import { LayerSync } from "./layers.js";
+import { controlValue, findRow, rowRefOf, setControl, type RowRef } from "./propsRows.js";
+import { clickTreeItem, sameScope, selectScope, settingsScope, skipScopedRow, type ScopeSubject } from "./settingsScope.js";
 
-type ReplayOp = PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | Extract<InstanceOp, { k: "inst.delete" | "inst.layer" }>;
+type ReplayOp = PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | LayersOp | Extract<InstanceOp, { k: "inst.delete" | "inst.layer" }>;
 
 /** Rows synced another way (transforms) or that change the project's structure. */
 const SKIP_ROWS: Record<string, Set<string>> = {
@@ -37,71 +40,11 @@ const SKIP_ROWS: Record<string, Set<string>> = {
 /** The plugin's own properties sync through the SDK already (layout.ts syncSelectedProps). */
 const SKIP_SECTIONS = new Set(["properties"]);
 
-type RowRef = { section: string; label: string; nth: number };
-
-/** Find the properties-bar row (section title, label, nth occurrence) and its control. */
-function findRow(ref: RowRef): HTMLElement | null {
-  const bar = document.querySelector(SEL.propertiesBar);
-  if (!bar) return null;
-  let section = "";
-  let n = 0;
-  for (const row of bar.querySelectorAll(SEL.propRow)) {
-    if (row.classList.contains("propertyGroup")) {
-      section = sectionTitle(row);
-      n = 0;
-      continue;
-    }
-    if (section !== ref.section || rowLabel(row) !== ref.label) continue;
-    if (n++ === ref.nth) return row as HTMLElement;
-  }
-  return null;
-}
-
-function sectionTitle(row: Element): string {
-  return (row.querySelector(SEL.propName)?.textContent || row.textContent || "").trim();
-}
-function rowLabel(row: Element): string {
-  return row.querySelector(SEL.propName)?.textContent?.trim() ?? "";
-}
-
-/** Which row (section, label, nth) an element inside the properties bar belongs to. */
-function rowRefOf(el: Element): RowRef | null {
-  const row = el.closest(SEL.propRow);
-  const bar = el.closest(SEL.propertiesBar);
-  if (!row || !bar || row.classList.contains("propertyGroup")) return null;
-  let section = "";
-  let n = 0;
-  for (const r of bar.querySelectorAll(SEL.propRow)) {
-    if (r.classList.contains("propertyGroup")) {
-      section = sectionTitle(r);
-      n = 0;
-      continue;
-    }
-    if (r === row) return { section, label: rowLabel(row), nth: n };
-    if (rowLabel(r) === rowLabel(row)) n++;
-  }
-  return null;
-}
-
-function controlValue(c: Element): string | boolean | null {
-  if (c instanceof HTMLInputElement) return c.type === "checkbox" ? c.checked : c.value;
-  if (c instanceof HTMLSelectElement || c instanceof HTMLTextAreaElement) return c.value;
-  return null;
-}
-
-function setControl(c: Element, v: string | boolean): boolean {
-  if (c instanceof HTMLInputElement && c.type === "checkbox") {
-    if (c.checked !== !!v) c.click();
-    return true;
-  }
-  if (c instanceof HTMLInputElement || c instanceof HTMLSelectElement || c instanceof HTMLTextAreaElement) {
-    if (c instanceof HTMLSelectElement && ![...c.options].some((o) => o.value === String(v))) return false;
-    c.value = String(v);
-    c.dispatchEvent(new Event("input", { bubbles: true }));
-    c.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  }
-  return false;
+/** The layout a replay needs open, if any. */
+function layoutOf(op: ReplayOp): string | null {
+  if (op.k === "layout.layers") return op.layout;
+  if (op.k === "props.set" && op.scope) return op.scope === "layer" ? op.layout : null;
+  return (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid ? op.layout : null;
 }
 
 /** Read an instance variables dialog's table. */
@@ -160,6 +103,7 @@ export class PropsReplay {
   private barWait: { op: ReplayOp; since: number } | null = null;
   private components: UnverifiedComponentsReplay;
   private tilemaps: TilemapSync;
+  private layers: LayerSync;
 
   constructor(
     private client: CollabClient,
@@ -177,6 +121,8 @@ export class PropsReplay {
     };
     this.components = new UnverifiedComponentsReplay(client, access);
     this.tilemaps = new TilemapSync(client, ui, layout, access);
+    this.layers = new LayerSync(client, layout, () => this.running || this.suspended);
+    every(1000, () => this.layers.tick()); // also runs before each instance scan (layout.beforeScan)
     document.addEventListener(
       "change",
       (e) => {
@@ -188,7 +134,7 @@ export class PropsReplay {
       if (e.isTrusted) this.lastPointer = performance.now();
     }, { capture: true, passive: true });
     client.on("op", (op, sid) => {
-      if ((op.k !== "props.set" && op.k !== "type.ivars" && op.k !== "type.components" && op.k !== "inst.tilemap") || sid === client.sessionId) return;
+      if ((op.k !== "props.set" && op.k !== "type.ivars" && op.k !== "type.components" && op.k !== "inst.tilemap" && op.k !== "layout.layers") || sid === client.sessionId) return;
       const copy = op.k === "type.ivars" ? { ...op, defs: op.defs.map((d) => ({ ...d })), renames: op.renames?.map((r) => ({ ...r })) }
         : op.k === "type.components" ? { ...op, defs: op.defs.map((d) => ({ ...d })) } : op;
       this.queue.push({ op: copy, who: client.members.get(sid)?.user.name ?? "A collaborator" });
@@ -232,7 +178,8 @@ export class PropsReplay {
     const ref = rowRefOf(target);
     const subject = propsSubject();
     const value = controlValue(target);
-    if (!ref || !subject || value === null) return;
+    if (!ref || value === null) return;
+    if (!subject) return this.onScopedChange(ref, value);
     const sec = ref.section.toLowerCase();
     if (SKIP_SECTIONS.has(sec) || SKIP_ROWS[sec]?.has(ref.label)) return;
     const doc = getActiveDoc();
@@ -247,6 +194,18 @@ export class PropsReplay {
       nth: ref.nth,
       value,
     };
+    log("props.set", op);
+    this.client.submit(op);
+  }
+
+  /** A project / layout / layer setting the local user changed. */
+  private onScopedChange(ref: RowRef, value: string | boolean) {
+    const sc = settingsScope();
+    if (!sc) return;
+    // Drawing settings (field of view, parallax…) for exact overlay boxes, synced or not.
+    this.layout.geometry.noteSetting(sc.scope, sc.layout, sc.layer, ref.section, ref.label, value);
+    if (skipScopedRow(sc.scope, ref.section, ref.label)) return;
+    const op: PropsSetOp = { k: "props.set", objectType: "", scope: sc.scope, layout: sc.layout, layer: sc.layer, gid: null, section: ref.section, label: ref.label, nth: ref.nth, value };
     log("props.set", op);
     this.client.submit(op);
   }
@@ -329,9 +288,15 @@ export class PropsReplay {
           }
           if (op.k === "inst.tilemap" && this.layout.pendingLayouts().includes(op.layout)) return "wait";
         }
+        // A layer's settings: its layout must be open (the Layers bar lists the open layout's layers).
+        if (op.k === "props.set" && op.scope === "layer") {
+          const doc = getActiveDoc();
+          if (doc?.kind !== "layout" || doc.name !== op.layout) return "wait";
+        }
         const ok = op.k === "type.ivars" ? await this.applyIvars(op, current)
           : op.k === "type.components" ? await this.components.apply(op, current)
           : op.k === "inst.tilemap" ? await this.tilemaps.apply(op, current)
+          : op.k === "layout.layers" ? await this.applyLayers(op, current)
           : op.k === "inst.delete" ? await this.applyDelete(op, who, current)
           : op.k === "inst.layer" ? await this.applyLayer(op) : await this.apply(op);
         if (!ok) console.warn("[CC] settings replay did not apply", op);
@@ -360,11 +325,11 @@ export class PropsReplay {
   }
 
   pendingLayouts(): string[] {
-    return [...new Set(this.queue.items.flatMap(({ op }) => (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid && op.layout ? [op.layout] : []))];
+    return [...new Set(this.queue.items.flatMap(({ op }) => { const l = layoutOf(op); return l ? [l] : []; }))];
   }
   nextLayout(): string | null {
     const op = this.queue.items[0]?.op;
-    return op && (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid ? op.layout : null;
+    return op ? layoutOf(op) : null;
   }
   get pending(): number { return this.queue.items.length + (this.running ? 1 : 0); }
   get blocked(): boolean { return this.queue.paused; }
@@ -388,6 +353,7 @@ export class PropsReplay {
     this.ivarEdit = null;
     this.components.reset();
     this.tilemaps.reset();
+    this.layers.reset();
     this.renderPending();
   }
 
@@ -458,9 +424,48 @@ export class PropsReplay {
     return true;
   }
 
+  /** What the properties bar shows now, to put back after a replay. */
+  private subjectNow(): { obj: ReturnType<typeof propsSubject>; scope: ScopeSubject | null } {
+    const obj = propsSubject();
+    return { obj, scope: obj ? null : settingsScope() };
+  }
+  private async restoreSubject(before: { obj: ReturnType<typeof propsSubject>; scope: ScopeSubject | null }) {
+    if (before.obj?.uid !== undefined) await this.selectInstance(before.obj.uid);
+    else if (before.obj) this.selectObjectType(before.obj.objectType);
+    else if (before.scope && !sameScope(settingsScope(), before.scope)) await selectScope(before.scope);
+  }
+
+  private async applyLayers(op: LayersOp, current: () => boolean): Promise<boolean> {
+    const before = this.subjectNow();
+    try {
+      return await this.layers.apply(op, current);
+    } finally {
+      if (current()) await this.restoreSubject(before);
+    }
+  }
+
+  /** A project / layout / layer setting: show that subject, set the row, put the user's back. */
+  private async applyScoped(op: PropsSetOp & { scope: ScopeSubject["scope"] }): Promise<boolean> {
+    const before = this.subjectNow();
+    const want: ScopeSubject = { scope: op.scope, layout: op.layout ?? null, layer: op.layer ?? null };
+    const layerTab = op.scope === "layer" && !document.querySelector(SEL.layersBar)
+      ? [...document.querySelectorAll(SEL.paneTab)].find((t) => t.hasAttribute("active") && /^Tilemap\b/.test(t.textContent?.trim() ?? "")) : null;
+    try {
+      if (!(await selectScope(want))) return false;
+      const control = findRow(op)?.querySelector(SEL.propControl);
+      if (!control || !setControl(control, op.value)) return false;
+      this.layout.geometry.noteSetting(want.scope, want.layout, want.layer, op.section, op.label, op.value);
+      return true;
+    } finally {
+      await this.restoreSubject(before);
+      if (layerTab?.isConnected && !layerTab.hasAttribute("active")) synthClick(layerTab);
+    }
+  }
+
   /** Select the target, set the row, restore the user's selection. (Selecting can wait a few ms
    *  while the Instances Bar scrolls to the instance; the bar is invisible unless the user opened it.) */
   private async apply(op: PropsSetOp): Promise<boolean> {
+    if (op.scope) return this.applyScoped(op as PropsSetOp & { scope: ScopeSubject["scope"] });
     const before = propsSubject();
     let ok = false;
     try {
@@ -672,7 +677,7 @@ export class PropsReplay {
     for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeObjectType}`)) {
       const n = it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`);
       if (n?.textContent?.trim() === name) {
-        synthClick(n);
+        clickTreeItem(n); // cancels the rename a click on an already selected item starts
         return true;
       }
     }

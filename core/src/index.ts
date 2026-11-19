@@ -17,6 +17,7 @@ import { EventSheetSync } from "./features/eventsheet.js";
 import { LayoutSync } from "./features/layout.js";
 import { ImageLocks } from "./features/images.js";
 import { StructureWatch, snapshotProject } from "./features/structure.js";
+import { ProjectFileSync } from "./features/projectFiles.js";
 import { getSdk } from "./sdk.js";
 import { health } from "./health.js";
 import { installGuard } from "./guard.js";
@@ -154,6 +155,7 @@ async function main() {
   const layout = new LayoutSync(client, ui);
   new ImageLocks(client, ui);
   new StructureWatch(client, ui);
+  new ProjectFileSync(client, ui, layout);
 
   // ---- the bridge addon (layout + image sync) ----
   const projectOpen = () => snapshotProject().size > 0;

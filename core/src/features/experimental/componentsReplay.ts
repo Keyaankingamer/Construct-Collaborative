@@ -10,7 +10,7 @@ import { h, isShown, synthClick } from "../../dom.js";
 import { propsSubject } from "../propsLock.js";
 import { planComponents, sameComponents, validComponents } from "./componentModel.js";
 import type { EditorAccess } from "./editorAccess.js";
-import { button, closeOwnedDialog, menuAction, openDialog, until, waitOpen } from "./dialogTools.js";
+import { button, closeOwnedDialog, dragRowAbove, menuAction, openDialog, until, waitOpen } from "./dialogTools.js";
 
 type Kind = ComponentsOp["kind"];
 const dialogSelector = (kind: Kind) => kind === "behavior" ? U.behaviorsDialog : U.effectsDialog;
@@ -27,7 +27,12 @@ function read(d: Element, kind: Kind): ComponentDef[] | null {
 }
 
 export class UnverifiedComponentsReplay {
-  private sessions = new Map<Kind, { dialog: Element; objectType: string; before: ComponentDef[]; latest: ComponentDef[] }>();
+  private sessions = new Map<Kind, {
+    dialog: Element; objectType: string; before: ComponentDef[]; latest: ComponentDef[];
+    renames: { from: string; to: string }[];
+    /** a Rename prompt open in this dialog: the name it started with and the table at that moment */
+    prompt: { el: Element; from: string; table: ComponentDef[] } | null;
+  }>();
 
   constructor(private client: CollabClient, private access: EditorAccess) {}
 
@@ -38,25 +43,54 @@ export class UnverifiedComponentsReplay {
       const session = this.sessions.get(kind);
       if (d && isShown(d)) {
         const defs = read(d, kind);
+        // While a name is being edited in place its cell is empty, so the table doesn't read: still
+        // watch the rename, keep the last good list.
+        if (session) this.watchRename(session, d, defs);
         if (!defs) continue; // unknown DOM, NOT an empty definition list
         if (session) session.latest = defs;
         else {
           const caption = d.querySelector(SEL.dlgCaption)?.textContent?.trim() ?? "";
           const suffix = /\s+(?:behaviors|behaviours|effects)$/i;
           const objectType = suffix.test(caption) ? caption.replace(suffix, "") : propsSubject()?.objectType;
-          if (objectType) this.sessions.set(kind, { dialog: d, objectType, before: defs, latest: defs });
+          // Only an object type's dialog: a layer's or layout's Effects dialog has the same caption
+          // form ("Layer 0 effects") and would be replayed as an object type that doesn't exist.
+          if (objectType && propsSubject()?.objectType === objectType) this.sessions.set(kind, { dialog: d, objectType, before: defs, latest: defs, renames: [], prompt: null });
         }
       } else if (session) {
         this.sessions.delete(kind);
         // Never re-read the closed dialog: Construct detaches it and empties its table (verified
         // for instance variables, r506.4), which would publish "remove everything".
         const defs = session.latest;
-        if (!sameComponents(session.before, defs)) this.client.submit({ k: "type.components", objectType: session.objectType, kind, defs });
+        const renames = session.renames.filter((r) => defs.some((d) => d.name === r.to));
+        if (!sameComponents(session.before, defs) || renames.length)
+          this.client.submit({ k: "type.components", objectType: session.objectType, kind, defs, ...(renames.length ? { renames } : {}) });
       }
     }
   }
 
   reset() { this.sessions.clear(); }
+
+  /** Rename (row menu → Rename edits the name cell in place, verified r506.4): note the old name
+   *  while the editor is open; once it's gone, a table with that name gone and exactly one new name
+   *  is a rename. */
+  private watchRename(session: NonNullable<ReturnType<UnverifiedComponentsReplay["sessions"]["get"]>>, d: Element, defs: ComponentDef[] | null) {
+    const editor = d.querySelector(U.tableEditInput) as HTMLInputElement | null;
+    if (editor && !session.prompt) {
+      if (session.latest.some((x) => x.name === editor.value)) session.prompt = { el: editor, from: editor.value, table: session.latest };
+    } else if (session.prompt && !defs) {
+      return; // still editing (or between states): wait for a readable table
+    } else if (session.prompt && defs && (!editor || editor !== session.prompt.el)) {
+      const { from, table } = session.prompt;
+      session.prompt = null;
+      const fresh = defs.filter((d) => !table.some((t) => t.name === d.name));
+      if (!defs.some((d) => d.name === from) && fresh.length === 1) {
+        // a later rename of the same row continues the chain (A → B → C is A → C)
+        const prev = session.renames.find((r) => r.to === from);
+        if (prev) prev.to = fresh[0].name;
+        else session.renames.push({ from, to: fresh[0].name });
+      }
+    }
+  }
 
   async apply(op: ComponentsOp, current: () => boolean): Promise<boolean> {
     if (!validComponents(op.defs) || !current()) return false;
@@ -80,7 +114,28 @@ export class UnverifiedComponentsReplay {
       if (!have) return false;
       const cell = (name: string) => [...d.querySelectorAll(U.componentRows)]
         .find((r) => r.querySelector(U.componentName)?.textContent?.trim() === name)?.querySelector(U.componentName) ?? null;
-      const plan = planComponents(have, op.defs);
+      const rename = async (from: string, to: string) => {
+        const target = cell(from);
+        if (!target || !(await menuAction(target, "Rename", current))) return false;
+        // The name cell turns into an input (in place); Enter commits.
+        let input: HTMLInputElement | null = null;
+        if (!(await until(() => !!(input = d.querySelector(U.tableEditInput) as HTMLInputElement | null), current))) return false;
+        input!.value = to;
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+        for (const t of ["keydown", "keypress", "keyup"])
+          input!.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        return until(() => !!cell(to) && !d.querySelector(U.tableEditInput), current);
+      };
+      // Renames first, in place: deleting and re-adding would lose the behavior's settings.
+      for (const r of op.renames ?? []) {
+        const list = read(d, op.kind);
+        if (!list) return false;
+        if (!list.some((x) => x.name === r.from) || list.some((x) => x.name === r.to)) continue;
+        if (!(await rename(r.from, r.to))) return false;
+      }
+      const renamed = read(d, op.kind);
+      if (!renamed) return false;
+      const plan = planComponents(renamed, op.defs);
       for (const old of plan.remove) {
         const target = cell(old.name);
         if (!target || !(await menuAction(target, "Delete", current)) ||
@@ -120,38 +175,20 @@ export class UnverifiedComponentsReplay {
           added = fresh?.length === 1 && fresh[0].addon === def.addon ? fresh[0] : undefined;
           return !!added;
         }, current))) return false;
-        if (added!.name !== def.name) {
-          const target = cell(added!.name);
-          if (!target || !(await menuAction(target, "Rename", current))) return false;
-          const prompt = await waitOpen(SEL.inputDialog, current);
-          if (!prompt) return false;
-          owned.add(prompt);
-          const inputs = prompt.querySelectorAll(U.nameInput);
-          if (inputs.length !== 1) return false;
-          const input = inputs[0] as HTMLInputElement;
-          input.value = def.name;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          const accept = button(prompt, /^ok$/i);
-          if (!accept || !current()) return false;
-          accept.click();
-          if (!(await until(() => !!cell(def.name), current))) return false;
-        }
+        if (added!.name !== def.name && !(await rename(added!.name, def.name))) return false;
       }
-      // Effects are ordered: adding in the middle must not silently change the effect pipeline.
+      // Order matters (effects are a pipeline; behaviors run in order). Construct reorders rows by
+      // dragging them (there is no Move up item): drag each row into place, top to bottom.
       for (let to = 0; to < op.defs.length; to++) {
-        let list = read(d, op.kind);
+        const list = read(d, op.kind);
         if (!list) return false;
-        let from = list.findIndex((x) => x.name === op.defs[to].name);
+        const from = list.findIndex((x) => x.name === op.defs[to].name);
+        if (from === to) continue;
         if (from < to) return false;
-        while (from > to) {
-          const target = cell(op.defs[to].name);
-          const oldIndex = from;
-          if (!target || !(await menuAction(target, "Move up", current)) || !(await until(() => {
-            list = read(d, op.kind);
-            return !!list && list.findIndex((x) => x.name === op.defs[to].name) === oldIndex - 1;
-          }, current))) return false;
-          from--;
-        }
+        const rows = [...d.querySelectorAll(U.componentRows)];
+        if (!rows[from] || !rows[to] || !current()) return false;
+        await dragRowAbove(rows[from], rows[to]);
+        if (!(await until(() => read(d, op.kind)?.findIndex((x) => x.name === op.defs[to].name) === to, current))) return false;
       }
       const final = read(d, op.kind);
       ok = current() && !!final && sameComponents(final, op.defs);

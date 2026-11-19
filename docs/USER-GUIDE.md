@@ -45,6 +45,14 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**Also live (0.3.7):**
+- the project's settings, each layout's and layer's settings;
+- layers (adding, deleting, renaming, reordering);
+- files you add or replace (sounds, music, videos, fonts, icons, other files; not scripts);
+- the order and names of behaviors and effects.
+
+Per-person editor preferences (grid, snapping, which layers you hide or lock in the editor) stay yours. Selection boxes now line up exactly on raised (Z elevation) objects and parallax layers.
+
 **Only the host opens projects:** while you're a guest in a room, a project you open that isn't the room's is closed again straight away (with a message). Leave the room to work on something else.
 
 **Empty layouts (0.3.5):** objects a teammate adds to a layout appear in your copy as soon as you have that layout open, even if it has no objects yet. Until then, a banner says how many are waiting.

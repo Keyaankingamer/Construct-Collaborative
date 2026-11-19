@@ -19,6 +19,7 @@ export const SEL = {
   // Generic yes/no confirmation, e.g. "Delete layer … Are you sure?" [Delete] [Cancel] (r506.4)
   confirmDialog: "dialog#confirmDialog",
   confirmCancel: "button.cancelConfirmButton",
+  confirmOk: "button.confirmButton",
   progressDialog: "dialog#progressDialog[open]", // "Opening..." while a project loads (r506.4)
   // Tilemap bar (r506.4). It shares a tab group with the Layers bar and is only in the DOM while its
   // tab is active; the tab and the pane caption read "Tilemap: <Type> UID <n>" for the selected tilemap.
@@ -53,6 +54,8 @@ export const SEL = {
   treeObjectType: "ui-treeitem.objectType",
   tree: "ui-tree",
   treeEditInput: "input.tree-edit-text", // inline rename box; focused while naming a new/renamed item (r506.4)
+  treeChildren: "ui-treeitem-children", // a folder item's children follow it as this sibling (r506.4)
+  treeFileGroupClass: "fileGroup", // Sounds, Music, Videos, Fonts, Icons & screenshots, Files, Scripts
   treeParentClass: "parentItem", // folders; collapsed folders keep their children in the DOM (verified r506.4)
   // Project-bar item classes watched for structural changes (r506.4). Root folders ("Layouts",
   // "Object types", "Families", …) are the direct children of the project item and are skipped.
@@ -66,6 +69,7 @@ export const SEL = {
   // View → Bars → Instances Bar (r506.4): a floating ui-pane listing the active layout's instances as
   // tree items "Name - UID"; clicking one selects that instance (properties bar updates synchronously).
   instancesBar: "#instanceBar",
+  layersBar: "#layersBar", // only in the DOM while its tab (shared with the Tilemap bar) is active (r506.4)
   // The bar's scrolling list. It only renders the rows in view (~10 of 151, verified r506.4): rows
   // for other instances appear a few ms after scrolling it.
   instancesTree: "#instanceBar ui-tree",
@@ -181,6 +185,9 @@ export const UNVERIFIED_SEL = {
   pickerItem: "ui-iconviewitem",
   pickerItemText: ".iconViewItemText",
   nameInput: "input[type=text], input:not([type])",
+  // Rename (row menu) edits the name cell in place: this input appears in it, holding the current
+  // name; Enter commits (verified r506.4, behaviors dialog). There is no prompt dialog.
+  tableEditInput: "input.table-edit-text",
 } as const;
 
 /** Features declare probes; failed probes disable the feature (see ARCHITECTURE §10). */
