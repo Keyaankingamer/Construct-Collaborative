@@ -15,7 +15,7 @@ import type { LayoutSync } from "./layout.js";
 import { getSdk, type SdkWorldInstance } from "../sdk.js";
 import { SEL } from "../selectors.js";
 import { getActiveDoc } from "../editor.js";
-import { catchDownload, h, provideFile, sleep, synthClick } from "../dom.js";
+import { catchDownload, h, isShown, provideFile, sleep, synthClick } from "../dom.js";
 import { propsSubject } from "./propsLock.js";
 import type { EditorAccess } from "./experimental/editorAccess.js";
 import { closeOwnedDialog, until, waitOpen } from "./experimental/dialogTools.js";
@@ -29,6 +29,9 @@ export function tilemapBarSubject(): { bar: Element; objectType: string; uid: nu
 }
 
 interface Export { grid: TileGrid; text: string }
+
+/** Wait this long after the last input before exporting (a new stroke may start right away). */
+const STROKE_GAP = 150;
 
 export class TilemapSync {
   /** gid → the tiles as last shared with the room (sent by us or applied from others) */
@@ -57,24 +60,31 @@ export class TilemapSync {
     document.addEventListener("keyup", (e) => {
       if (!e.isTrusted) return;
       this.lastInput = performance.now();
-      if (!(e.target as Element | null)?.closest?.("input, textarea, select, dialog")) this.markDirty();
+      // Undo / redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) can change tiles; other keys don't paint.
+      const undo = (e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key);
+      if (undo && !(e.target as Element | null)?.closest?.("input, textarea, select, dialog")) this.markDirty();
     }, true);
   }
 
   private markDirty() {
     const s = tilemapBarSubject();
-    if (s && getActiveDoc()?.kind === "layout" && !this.access.replaying()) {
+    // Only the tilemap that is selected can be painted. The Tilemap tab keeps showing the last
+    // tilemap after the user selects something else, and every click on the layout used to export
+    // it again (owner: tilemaps seemed to sync "periodically", the tab flicked).
+    if (s && propsSubject()?.uid === s.uid && getActiveDoc()?.kind === "layout" && !this.access.replaying()) {
       if (this.dirty !== null && this.dirty !== s.uid) void this.capture(); // another map still unsent
       this.dirty = s.uid;
     }
   }
 
-  /** Timer (propsReplay): send painted tiles once the user pauses; note a fresh selection's tiles. */
+  /** Timer (propsReplay, every 150 ms): send painted tiles right after a stroke ends; note a fresh
+   *  selection's tiles. (Exporting mid-stroke would click the Tilemap bar while the user paints.) */
   tick() {
-    if (!this.client.live || this.working || this.pointerDown || !this.access.idle()) return;
+    // Not the settings queue's "busy" (400 ms after any click): our own stroke gap below is enough.
+    if (!this.client.live || this.working || this.pointerDown || this.access.replaying() || [...document.querySelectorAll(SEL.openDialogs)].some(isShown)) return;
     const subject = tilemapBarSubject();
     if (this.dirty !== null) {
-      if (performance.now() - this.lastInput < 500) return;
+      if (performance.now() - this.lastInput < STROKE_GAP) return;
       void this.capture();
     } else if (subject && subject.uid !== this.lastSubject && !this.baselines.has(this.layout.gidOf(subject.uid))) {
       // Remember the tiles before the user paints, so the first stroke sends a diff, not the whole map.
@@ -86,9 +96,10 @@ export class TilemapSync {
     this.lastSubject = subject?.uid ?? null;
   }
 
-  /** Preview / project hand-over: send unsent painting now. */
-  flushLocal() {
-    if (this.dirty !== null && this.client.live) void this.capture();
+  /** Preview / project hand-over: send unsent painting now (resolves once it's sent). */
+  async flushLocal(): Promise<void> {
+    while (this.working) await sleep(30); // a capture or baseline export in progress
+    if (this.dirty !== null && this.client.live) await this.capture();
   }
 
   reset() {

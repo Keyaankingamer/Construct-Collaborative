@@ -303,6 +303,25 @@ Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the 
 
 ## 10. Handoff log
 
+### 2026-11-19 · Owner round 5, in progress (Claude Opus 5.5), after v0.3.6 (not released)
+- **Done in code** (lint, typecheck and 125 tests pass; NOT live-verified yet):
+  - Menus driven by the app (`clickMenuPath`) and the host's project capture (menus, the file name prompt, the progress dialog) are invisible (`hideUi` in dom.ts).
+  - Preview sync awaits unsent tilemap painting on both sides; others get 6 s to answer.
+  - Tilemaps: painting counts only when the Tilemap bar's tilemap is also the selected object (the tab keeps the last tilemap, so every layout click re-exported it), and only Ctrl+Z/Y keys count as edits. Sent 150 ms after a stroke ends instead of after a 500 ms pause, checked every 150 ms.
+  - D43 (decision row still to add): `features/viewGeometry.ts` reads the project's field of view (`properties.fov`) and viewport, each layout's `projection`/`vpX`/`vpY`, and each layer's `parallaxX/Y` (+ `parallaxInEditor` from `layouts\<name>.uistate.json`) from the .c3p, on share and on download. Selection boxes now apply the parallax shift (measured: (1 − p) × (view centre − viewport / 2) when "Parallax in editor" is on), then perspective with the project FOV about the layout's vanishing point. Presence `selLayout.layers` was added. Scale rate has no effect in the editor (measured).
+  - A NUL byte in `editor.ts` (from 0.3.6) was replaced by its escape.
+- **Findings** (copy to RESEARCH):
+  - project files: `AddOrReplaceProjectFile(blob, path, kind)`. Kinds: general, sound, music, video, font, icon, script. Sound, music and video all report a `media/` path, so take the kind from the Project Bar folder: each fileGroup item is followed by a sibling `ui-treeitem-children` holding its files. There's no SDK file listing or delete.
+  - Clicking a layout in the Project Bar shows its properties ("Layout/Effects/Editor"); clicking the project root shows "About/…".
+  - Behavior rows have no "Move up" menu item (reordering is by drag), so `componentsReplay`'s reorder can't work as written. Renames are replayed as delete + add, which loses settings.
+- **Still to do (owner round 5):**
+  - live sync of project/layout/layer settings (props.set with a scope);
+  - project files (sounds, music, icons…);
+  - behavior/effect renames and order;
+  - layers add/delete/rename/reorder;
+  - code review for bugs and optimizations;
+  - live verification of everything above, docs, version bump, installer.
+
 ### 2026-11-19 · Owner round 4 (Claude Opus 5.5), v0.3.6
 - **Owner reported:**
   - a guest could open a project the host didn't have open;

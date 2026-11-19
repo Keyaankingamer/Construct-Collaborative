@@ -8,6 +8,14 @@ export interface TileGrid { w: number; h: number; tiles: number[] }
 /** Extract the first entry whose name passes `test` from a ZIP (stored or deflated entries).
  *  Construct writes ZIP64 records even for tiny files (verified r506.4), so both forms are read. */
 export async function readZipEntry(zip: ArrayBuffer, test: (name: string) => boolean): Promise<Uint8Array | null> {
+  const all = await readZipEntries(zip, test, 1);
+  return all.values().next().value ?? null;
+}
+
+/** All entries whose name passes `test` (at most `limit`), by name. Names are as stored: a .c3p
+ *  made on Windows uses backslashes ("layouts\Layout 1.json", verified r506.4). */
+export async function readZipEntries(zip: ArrayBuffer, test: (name: string) => boolean, limit = Infinity): Promise<Map<string, Uint8Array>> {
+  const found = new Map<string, Uint8Array>();
   const v = new DataView(zip);
   const bytes = new Uint8Array(zip);
   const u64 = (at: number) => Number(v.getBigUint64(at, true));
@@ -53,12 +61,14 @@ export async function readZipEntry(zip: ArrayBuffer, test: (name: string) => boo
     if (v.getUint32(local, true) !== 0x04034b50) throw new Error("Bad ZIP entry");
     const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
     const data = bytes.subarray(start, start + size);
-    if (method === 0) return data.slice();
-    if (method !== 8) throw new Error(`Unsupported ZIP compression ${method}`);
-    const out = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-    return new Uint8Array(await new Response(out).arrayBuffer());
+    if (method === 0) found.set(name, data.slice());
+    else if (method === 8) {
+      const out = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      found.set(name, new Uint8Array(await new Response(out).arrayBuffer()));
+    } else throw new Error(`Unsupported ZIP compression ${method}`);
+    if (found.size >= limit) break;
   }
-  return null;
+  return found;
 }
 
 const DATA = /(<data\b[^>]*\bencoding="csv"[^>]*>)([\s\S]*?)(<\/data>)/;

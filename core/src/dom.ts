@@ -47,6 +47,16 @@ export function synthKey(target: Element, key: string, code: string, keyCode: nu
     target.dispatchEvent(new KeyboardEvent(t, { bubbles: true, cancelable: true, key, code, keyCode, which: keyCode, ...mods } as KeyboardEventInit));
 }
 
+/** Make editor UI we drive invisible (and click-through) until the returned function is called.
+ *  Covers modal dialogs' dimmed backdrop too. */
+export function hideUi(selectors: string): () => void {
+  const backdrops = selectors.split(",").map((s) => s.trim()).filter((s) => s.startsWith("dialog")).map((s) => `${s}::backdrop`);
+  const style = document.createElement("style");
+  style.textContent = `${[selectors, ...backdrops].join(", ")} { opacity: 0 !important; pointer-events: none !important; }`;
+  document.head.append(style);
+  return () => style.remove();
+}
+
 /** Dispatch a synthetic copy/cut and return the text Construct put on our private DataTransfer. */
 export function synthCopy(target: Element, kind: "copy" | "cut" = "copy"): string {
   const dt = new DataTransfer();

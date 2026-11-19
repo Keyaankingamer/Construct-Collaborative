@@ -18,7 +18,7 @@ import type { PropsReplay } from "./propsReplay.js";
 import { app } from "../app.js";
 import { SEL } from "../selectors.js";
 import { clickMenuPath, getDocTabs, getOpenProjects, getProjectFiles, getProjectName } from "../editor.js";
-import { catchDownload, every, h, log, quiet, sleep, synthClick } from "../dom.js";
+import { catchDownload, every, h, hideUi, log, quiet, sleep, synthClick } from "../dom.js";
 import { snapshotProject } from "./structure.js";
 import { ADDON_ID } from "../addon.js";
 
@@ -125,6 +125,7 @@ export class ProjectShare {
     try {
       const blob = await this.capture();
       if (!blob) throw new Error("Construct didn't produce a project file");
+      quiet(this.layout.geometry.loadC3p(blob)); // drawing settings for exact overlay boxes (D43)
       // Everyone who opens this file identifies its objects by UID ("uid:<n>"). Re-baseline ours
       // the same way, or objects made earlier this session keep their "<creator>:<uid>" ids here
       // and get re-created as duplicates on the other side.
@@ -150,7 +151,17 @@ export class ProjectShare {
   }
 
   /** Menu → Project → Save as → Download a copy, catching the .c3p in memory instead of saving it. */
-  private capture(): Promise<Blob | null> {
+  private async capture(): Promise<Blob | null> {
+    // Invisibly: the menus, the file name prompt and Construct's progress dialog.
+    const show = hideUi(`${SEL.menu}, ${SEL.menuItem}, ${SEL.inputDialog}, ${SEL.progressDialog}`);
+    try {
+      return await this.downloadCopy();
+    } finally {
+      show();
+    }
+  }
+
+  private downloadCopy(): Promise<Blob | null> {
     return catchDownload(".c3p", async () => {
       if (!(await clickMenuPath(["Project", "Save as", "Download a copy"]))) return false;
       // "Enter the name of the file to download": leave it empty (= project name) and confirm.
@@ -250,6 +261,7 @@ export class ProjectShare {
     }
     const file = new File(parts, `${d.info.name}.c3p`, { type: "application/zip" });
     if (file.size !== d.info.size) return this.fail("The download was incomplete. Try again.");
+    quiet(this.layout.geometry.loadC3p(file)); // drawing settings for exact overlay boxes (D43)
     await this.openFile(file, d.info);
   }
 
@@ -259,7 +271,7 @@ export class ProjectShare {
     try {
       this.events.flushLocal();
       this.layout.flushLocal();
-      this.propsReplay.flushLocal();
+      await Promise.race([this.propsReplay.flushLocal(), sleep(3000)]);
       await this.propsReplay.suspendForProject();
       this.layout.suspended = true;
       this.layout.resetProject(); // drop creates still waiting for a layout of the old project

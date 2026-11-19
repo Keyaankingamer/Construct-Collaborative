@@ -206,7 +206,7 @@ export class PropsReplay {
     every(250, () => this.watchIvarsDialog());
     every(250, () => this.components.capture());
     // Tilemap painting (D37): exported through the Tilemap bar once the user pauses.
-    every(400, () => this.tilemaps.tick());
+    every(150, () => this.tilemaps.tick());
     // Capture the final table even when the user edits and closes between timer ticks. Detached
     // dialogs retain their rows, so closing cannot discard the last committed edit.
     // Only the `open` attribute (and top-level insertions) are watched: a subtree childList
@@ -368,7 +368,12 @@ export class PropsReplay {
   }
   get pending(): number { return this.queue.items.length + (this.running ? 1 : 0); }
   get blocked(): boolean { return this.queue.paused; }
-  flushLocal() { this.watchIvarsDialog(); this.components.capture(); this.tilemaps.flushLocal(); }
+  /** Send local settings edits now; resolves once unsent tilemap painting is sent too. */
+  async flushLocal(): Promise<void> {
+    this.watchIvarsDialog();
+    this.components.capture();
+    await this.tilemaps.flushLocal();
+  }
   async suspendForProject() {
     this.suspended = true;
     this.queue.clear(); // cancel an in-flight replay, allowing its finally block to close its UI

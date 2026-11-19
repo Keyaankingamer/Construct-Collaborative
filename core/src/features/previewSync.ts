@@ -20,7 +20,9 @@ import { SEL } from "../selectors.js";
 import { clickMenuPath, getActiveDoc, openDoc } from "../editor.js";
 import { log, quiet, sleep, synthClick, uuid } from "../dom.js";
 
-const ACK_TIMEOUT = 2500;
+// Others answer after sending their own unsent edits (up to OWN_TIMEOUT + a tilemap export), so
+// wait longer than that; we continue as soon as everyone has answered.
+const ACK_TIMEOUT = 6000;
 const OWN_TIMEOUT = 2500;
 const APPLY_TIMEOUT = 6000;
 /** If no preview window opened this long after replaying, say so and let the next try through.
@@ -144,7 +146,7 @@ export class PreviewSync {
       // 2. our own changes
       this.events.flushLocal();
       this.layout.flushLocal();
-      this.props.flushLocal();
+      await Promise.race([this.props.flushLocal(), sleep(OWN_TIMEOUT)]);
       if (!(await this.until(() => this.client.pendingEventOps === 0, OWN_TIMEOUT))) problems.push("your last change is still on its way");
       // 3. everyone else's
       // Only members whose app answers sync requests (older versions don't; don't wait for them).
@@ -213,7 +215,7 @@ export class PreviewSync {
   private async answer(id: string) {
     this.events.flushLocal();
     this.layout.flushLocal();
-    this.props.flushLocal();
+    await Promise.race([this.props.flushLocal(), sleep(OWN_TIMEOUT)]);
     await this.until(() => this.client.pendingEventOps === 0, OWN_TIMEOUT);
     this.client.setPresence({ syncAck: id }, true);
   }

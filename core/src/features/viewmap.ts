@@ -50,12 +50,13 @@ export function layoutToScreen(layoutCoord: number, margin: number, zoom: number
 /**
  * Construct's editor perspective (Projection: Perspective, the default; measured r506.4 at 100 % and
  * 50 % zoom): an object whose total Z elevation (its own + its layer's) is z is drawn magnified about
- * the view's centre by d / (d − z), where d = (view height in layout units) / 2 / tan(22.5°), i.e. a
- * 45° vertical field of view. Returns null when the object is at or behind the camera.
+ * the layout's vanishing point by d / (d − z), where d = (view height in layout units) / 2 / tan(fov / 2)
+ * and fov is the project's "Field of view" (45° by default, which the measurements used). Returns null
+ * when the object is at or behind the camera.
  */
-export function perspectiveScale(viewHeightCss: number, zoom: number, z: number): number | null {
+export function perspectiveScale(viewHeightCss: number, zoom: number, z: number, fov = Math.PI / 4): number | null {
   if (!z) return 1;
-  const d = viewHeightCss / zoom / 2 / Math.tan(Math.PI / 8);
+  const d = viewHeightCss / zoom / 2 / Math.tan(fov / 2);
   return d - z > 1e-6 ? d / (d - z) : null;
 }
 

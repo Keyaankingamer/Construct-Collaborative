@@ -14,6 +14,7 @@ import { cursorEl } from "./eventsheet.js";
 import { getSdk, type SdkBridge, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
 import { InstanceTracker, type TrackedInst } from "./instances.js";
 import { probeActiveLayout } from "./layoutProbe.js";
+import { ViewGeometry } from "./viewGeometry.js";
 import { health } from "../health.js";
 import { diffProps, discoverIds, readProps, writeProps } from "./props.js";
 import { isDrag, marqueeRect, pointInQuad } from "./marquee.js";
@@ -40,7 +41,9 @@ export class LayoutSync {
   /** margins (layout units) and the real zoom measured at the shown zoom `shown` (see fitView) */
   private margins = new Map<string, { x: number; y: number; shown: number; zoom: number }>();
   private marginSamples = new Map<string, { shown: number; xs: AxisSample[]; ys: AxisSample[] }>();
-  private view = new Map<string, { mx: number; my: number; zoom: number; left: number; top: number; sl: number; st: number; cx: number; cy: number; ch: number }>();
+  private view = new Map<string, { mx: number; my: number; zoom: number; left: number; top: number; sl: number; st: number; cl: number; ct: number; cw: number; ch: number }>();
+  /** project / layout / layer drawing settings (D43), from the shared project file + settings edits */
+  readonly geometry = new ViewGeometry();
   private samples = new Map<string, Sample[]>();
   private overlay: HTMLElement;
   private tracker: InstanceTracker;
@@ -201,8 +204,11 @@ export class LayoutSync {
         const q = quadArr(inst);
         if (!q) continue;
         const z = zOf(inst);
-        // Elevated objects are drawn in perspective: test where they appear on screen.
-        const pts = z ? [0, 2, 4, 6].map((k) => this.toScreen(d.layout, q[k], q[k + 1], z)) : null;
+        const lay = inst.GetLayer?.()?.GetName();
+        const lg = lay ? this.geometry.layer(d.layout, lay) : null;
+        // Elevated or parallax-shifted objects: test where they appear on screen.
+        const moved = z !== 0 || (!!lg?.inEditor && (lg.px !== 1 || lg.py !== 1));
+        const pts = moved ? [0, 2, 4, 6].map((k) => this.toScreen(d.layout, q[k], q[k + 1], z, lay)) : null;
         const hit = !pts ? pointInQuad(q, d.lx, d.ly, uid === sel ? handle : 0)
           : pts.every((p) => p) && pointInQuad(pts.flatMap((p) => [p!.x, p!.y]), d.cx, d.cy, uid === sel ? 10 : 0);
         if (hit) {
@@ -235,15 +241,27 @@ export class LayoutSync {
     return m ? { x: m.ox + x * m.s, y: m.oy + y * m.s, s: m.s } : null;
   }
 
-  /** Layout point on an object at total Z elevation `z` → screen, where Construct draws it: objects
-   *  above Z = 0 are drawn in perspective (owner report: boxes on such objects were offset and too
-   *  small). Null if it can't be placed. */
-  private toScreen(layout: string, x: number, y: number, z: number): { x: number; y: number } | null {
-    const p = this.toClient(layout, x, y);
+  /** Layout point on an object (its layer, total Z elevation `z`) → screen, where Construct draws it
+   *  (owner: boxes should be exact). Measured r506.4 (RESEARCH "Owner round 4"):
+   *  - a layer with "Parallax in editor" on is shifted by (1 − parallax) × (view centre − viewport / 2);
+   *  - with Projection: Perspective, objects above Z = 0 are magnified about the vanishing point.
+   *  Null if it can't be placed. */
+  private toScreen(layout: string, x: number, y: number, z: number, layer?: string): { x: number; y: number } | null {
     const v = this.view.get(layout);
+    const lg = layer ? this.geometry.layer(layout, layer) : null;
+    if (v && lg?.inEditor && (lg.px !== 1 || lg.py !== 1)) {
+      const vp = this.geometry.viewport;
+      const cx = (v.cl + v.cw / 2 - v.left + v.sl) / v.zoom - v.mx; // view centre, layout units
+      const cy = (v.ct + v.ch / 2 - v.top + v.st) / v.zoom - v.my;
+      x += (1 - lg.px) * (cx - vp.w / 2);
+      y += (1 - lg.py) * (cy - vp.h / 2);
+    }
+    const p = this.toClient(layout, x, y);
     if (!p || !z || !v) return p;
-    const k = perspectiveScale(v.ch, v.zoom, z);
-    return k === null ? null : projectPoint(p.x, p.y, v.cx, v.cy, k);
+    const lay = this.geometry.layout(layout);
+    if (lay.projection !== "perspective") return p;
+    const k = perspectiveScale(v.ch, v.zoom, z, this.geometry.fov);
+    return k === null ? null : projectPoint(p.x, p.y, v.cl + lay.vpX * v.cw, v.ct + lay.vpY * v.ch, k);
   }
 
   /** Once per frame: each visible layout's scroll, position and zoom (for toClient). */
@@ -261,7 +279,7 @@ export class LayoutSync {
       const r = sc.getBoundingClientRect();
       // the canvas: its centre is the vanishing point (default 50 %, 50 %), its height sets the camera
       const c = (pane.querySelector(SEL.layoutCanvasWrap) ?? sc).getBoundingClientRect();
-      this.view.set(layout, { mx: mg.x, my: mg.y, zoom, left: r.left, top: r.top, sl: sc.scrollLeft, st: sc.scrollTop, cx: c.left + c.width / 2, cy: c.top + c.height / 2, ch: c.height });
+      this.view.set(layout, { mx: mg.x, my: mg.y, zoom, left: r.left, top: r.top, sl: sc.scrollLeft, st: sc.scrollTop, cl: c.left, ct: c.top, cw: c.width, ch: c.height });
     }
   }
 
@@ -304,7 +322,8 @@ export class LayoutSync {
     if (p.selLayout?.layout === layout && p.selLayout.quads) {
       p.selLayout.quads.forEach((q, i) => {
         const z = p.selLayout!.zs?.[i] ?? 0;
-        const pts = [0, 2, 4, 6].map((k) => this.toScreen(layout, q[k], q[k + 1], z));
+        const lay = p.selLayout!.layers?.[i];
+        const pts = [0, 2, 4, 6].map((k) => this.toScreen(layout, q[k], q[k + 1], z, lay));
         if (pts.some((x) => !x)) return;
         const [a, b, , d] = pts as { x: number; y: number }[];
         const w = Math.hypot(b.x - a.x, b.y - a.y);
@@ -398,10 +417,11 @@ export class LayoutSync {
     const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
     const quad = inst?.GetQuad ? quadArr(inst) : null;
     const z = inst ? zOf(inst) : 0;
-    const selKey = JSON.stringify([doc.name, uid, quad, z]);
+    const layerName = inst?.GetLayer?.()?.GetName() ?? "";
+    const selKey = JSON.stringify([doc.name, uid, quad, z, layerName]);
     if (selKey !== this.lastSelKey) {
       this.lastSelKey = selKey;
-      this.client.setPresence({ selLayout: inst && quad ? { layout: doc.name, uids: [uid!], quads: [quad], zs: [z] } : null });
+      this.client.setPresence({ selLayout: inst && quad ? { layout: doc.name, uids: [uid!], quads: [quad], zs: [z], layers: [layerName] } : null });
     }
 
     // create / delete / transform diff for the active layout
@@ -686,7 +706,8 @@ export class LayoutSync {
       const q = inst ? quadArr(inst) : null;
       if (!q || !inst) continue;
       const z = zOf(inst);
-      const xs = [0, 2, 4, 6].map((k) => this.toScreen(layout, q[k], q[k + 1], z));
+      const lay = inst.GetLayer?.()?.GetName();
+      const xs = [0, 2, 4, 6].map((k) => this.toScreen(layout, q[k], q[k + 1], z, lay));
       if (xs.some((p) => !p)) continue;
       const pts = xs as { x: number; y: number }[];
       const l = Math.min(...pts.map((p) => p.x)), t = Math.min(...pts.map((p) => p.y));

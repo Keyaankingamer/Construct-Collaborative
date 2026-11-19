@@ -94,6 +94,7 @@ export const SEL = {
   ivarDesc: "#instVarDescInput",
   ivarShow: "#instVarShowInput",
   menuItem: "ui-menuitem",
+  menu: "ui-menu", // a (sub)menu panel; the main menu is ui-menu.mainmenu (r506.4)
   menuRoot: "ui-menu",
   menuItemText: ".menu-item-text",
 
