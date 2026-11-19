@@ -159,7 +159,7 @@ export class UnverifiedComponentsReplay {
       for (const d of [...owned].reverse()) if (!(await closeOwnedDialog(d))) cleaned = false;
       hide.remove();
       if (current()) {
-        if (before?.uid !== undefined) this.access.selectInstance(before.uid);
+        if (before?.uid !== undefined) await this.access.selectInstance(before.uid);
         else if (before) this.access.selectObjectType(before.objectType);
         if (focus?.isConnected) focus.focus({ preventScroll: true });
       }

@@ -46,3 +46,53 @@ export function medianRounded(xs: number[]): number {
 export function layoutToScreen(layoutCoord: number, margin: number, zoom: number, containerEdge: number, scroll: number): number {
   return containerEdge + (margin + layoutCoord) * zoom - scroll;
 }
+
+/**
+ * Construct's editor perspective (Projection: Perspective, the default; measured r506.4 at 100 % and
+ * 50 % zoom): an object whose total Z elevation (its own + its layer's) is z is drawn magnified about
+ * the view's centre by d / (d − z), where d = (view height in layout units) / 2 / tan(22.5°), i.e. a
+ * 45° vertical field of view. Returns null when the object is at or behind the camera.
+ */
+export function perspectiveScale(viewHeightCss: number, zoom: number, z: number): number | null {
+  if (!z) return 1;
+  const d = viewHeightCss / zoom / 2 / Math.tan(Math.PI / 8);
+  return d - z > 1e-6 ? d / (d - z) : null;
+}
+
+/** A flat (Z = 0) screen point moved to where Construct draws it at scale `k` about (cx, cy). */
+export function projectPoint(x: number, y: number, cx: number, cy: number, k: number): { x: number; y: number } {
+  return { x: cx + (x - cx) * k, y: cy + (y - cy) * k };
+}
+
+/** Points on one axis: [layout coordinate (status bar), screen − container edge + scroll]. */
+export type AxisSample = [number, number];
+
+/**
+ * Zoom and margins from mouse samples taken at one shown zoom. The status bar rounds the zoom to a
+ * whole percent ("Zoom: 75%" was 0.7463 live, r506.4), which put boxes several px off across a big
+ * layout. On each axis screen = (margin + layout) × zoom, so the zoom is the least-squares slope over
+ * both axes (kept within the shown value's rounding) once the samples span enough; the margins are
+ * then the rounded median (they're whole layout units, e.g. 1000).
+ */
+export function fitView(xs: AxisSample[], ys: AxisSample[], shown: number): { zoom: number; mx: number; my: number } | null {
+  if (!xs.length || !ys.length || !(shown > 0)) return null;
+  const stats = (s: AxisSample[]) => {
+    const ml = s.reduce((a, p) => a + p[0], 0) / s.length;
+    const mX = s.reduce((a, p) => a + p[1], 0) / s.length;
+    let num = 0, den = 0, lo = Infinity, hi = -Infinity;
+    for (const [l, X] of s) {
+      num += (l - ml) * (X - mX);
+      den += (l - ml) ** 2;
+      lo = Math.min(lo, l);
+      hi = Math.max(hi, l);
+    }
+    return { num, den, span: hi - lo };
+  };
+  const a = stats(xs), b = stats(ys);
+  let zoom = shown;
+  if (Math.max(a.span, b.span) >= 100 && a.den + b.den > 0) {
+    const fit = (a.num + b.num) / (a.den + b.den);
+    zoom = Math.min(shown + 0.005, Math.max(shown - 0.005, fit));
+  }
+  return { zoom, mx: medianRounded(xs.map(([l, X]) => X / zoom - l)), my: medianRounded(ys.map(([l, Y]) => Y / zoom - l)) };
+}

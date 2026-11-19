@@ -45,6 +45,14 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 4 (2026-11-19, 0.3.6):** four fixes, all verified live with two copies:
+- settings changes no longer get stuck on objects outside the Instances Bar's visible rows;
+- selection boxes are drawn where Construct draws objects with a Z elevation, and the zoom is measured instead of read from the rounded readout;
+- a guest who opens another project has it closed;
+- the "preview didn't start" warning no longer fires while a preview window is open.
+
+Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.6_x64-setup.exe`.
+
 **Empty layouts (2026-11-19, 0.3.5):** a collaborator's new object now reaches a layout with no objects yet, as soon as that layout is open (D39). "Get update" no longer hangs on "opening…" after Construct's "unsaved changes" prompt. 118 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.5_x64-setup.exe`.
 
 **Tilemaps (2026-11-19, 0.3.4):** tilemap painting syncs live through the Tilemap bar's own ZIP export and TMX import (D37). Fixed on the way: a create echo loop for Tilemaps and duplicates when a project was replaced (D38). 115 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.4_x64-setup.exe`.
@@ -119,6 +127,9 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned
 | D37 | **Supersedes D34: tilemap painting syncs through the Tilemap bar.** Sender: after a trusted paint/erase/undo on the tilemap the bar shows (pointerup on the layout view, a key, the Undo/Redo buttons), once idle for 0.5 s, "Save tilemap to ZIP file" is clicked and the download caught in memory (`catchDownload`, never saved); the TMX CSV is diffed against the last shared state and `inst.tilemap` carries only changed cells (`[index, tile…]`, or the whole map when there's no baseline). Receiver (settings queue): select the instance, switch to the Tilemap tab if needed, export its own TMX, put the cells in (by x,y), load it with "Load tilemap from TMX file" (dialog invisible, the TMX and the object's own image handed to its hidden file inputs), export again to confirm, restore tab/selection. Same UID and settings; concurrent painting on different cells merges. Old clipboard swap code deleted | Live: clipboard route impossible (D34); this route verified | Project re-share for tiles |
 | D38 | **New instances are mapped before anything else is applied, and layout sync pauses while a project is replaced.** `applyCreate` adopts the sender's gid right after `CreateWorldInstance`; transform/properties are applied after, guarded (Tilemap `SetAngle` throws "object not rotatable", which used to skip the mapping so each copy re-sent the instance: 1 → 13 tilemaps in seconds). `LayoutSync.suspended` is set during `projectShare.openFile` (no scans, remote ops dropped: the room replays them after `rejoinFrom`); creates still queued for the old project are discarded | Live evidence | — |
 | D39 | **Empty layouts are reached through Construct's file-drop handler.** `features/layoutProbe.ts` registers one `SDK.UI.Util.AddDragDropFileImportHandler` (`toLayoutView: true`, non-ZIP) per session; it claims only `construct-collab-layout.probe`. When creates are waiting for the open layout and no instance on it has shown us its `ILayout`, `LayoutSync.probeEmptyLayout` drops that file on `document.body` and caches `opts.layoutView.GetLayout()` if the name matches. It probes at most every 3 s, and not while a dialog is open or the mouse is down | The SDK has no other layout handle; a synthetic layout paste needs a real click first; synthetic mouse input on the layout view crashes Construct | Pasting `world-instances` (needs trusted input); a world plugin instance on each layout (adds objects to the user's project) |
+| D40 | **Instances Bar replays scroll to the instance.** The bar only renders the rows in view, so `PropsReplay.selectInstance` (now async) scrolls `#instanceBar ui-tree` page by page until the "Type - UID" row exists. Every replay that selects (settings, layer, delete, tilemaps, ivars/components restore) awaits it, and the list's scroll is put back after each flush | Owner report: settings changes stayed "could not be applied" in a real project (11 of 151 rows rendered) | A different selection route (none in the SDK) |
+| D41 | **Layout overlay geometry follows Construct's drawing.** Selection boxes carry each object's total Z elevation (`presence.selLayout.zs`) and are projected with the editor's perspective (model: RESEARCH "Owner round 4 findings"); ✕ markers and the box-selection hit test use the same projection. The zoom is fitted from mouse samples within the readout's rounding (`fitView`), and samples are dropped when the shown zoom changes | Owner report: boxes offset and too small; live: 75 % was really 0.7463 | Reading layer properties from the UI (selection side effects); a world plugin `Draw` hook (adds objects to the project) |
+| D42 | **Guests can't keep a project the room didn't give them.** Besides the click guards, every 2 s a guest's open projects (keyed by name + "Project file") are checked. The room's project and projects open when they joined are allowed; any other is closed (Menu → Project → Close project, after activating one of its tabs) with a toast. When nothing is open the allowed list is cleared | Owner report: a guest opened a project the host didn't have open, through routes the click guards missed | More click guards only (Open submenus, recent projects, examples, shortcuts, drops: whack-a-mole) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -176,7 +187,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Tilemap sync via the Tilemap bar's ZIP export / TMX import (D37), verified live 2026-11-19.
 - [ ] Owner retest of 0.3.4 (tilemaps, then the round 3 list).
 - [x] New objects on a layout that has no objects yet (D39), verified live 2026-11-19 (0.3.5), with the layout already open and when opened later.
-- [ ] Owner retest of 0.3.5 (empty layouts; "Get update" after the unsaved-changes prompt).
+- [x] Owner round 4 (0.3.6): stuck settings changes in big layouts (D40); offset selection boxes (D41); guests opening other projects (D42); false "preview didn't start". Verified live 2026-11-19.
+- [ ] Owner retest of 0.3.6 (round 4 list, empty layouts, "Get update" after the unsaved-changes prompt).
+- [ ] Layer parallax with "Parallax in editor" on, other vanishing points and Orthographic projection: selection boxes don't account for them yet (layer settings aren't in the SDK).
 - [ ] Effects reordering; behavior/effect renames (aliases).
 
 **Round 3 continuation checklist (update after each completed task):**
@@ -289,6 +302,30 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-19 · Owner round 4 (Claude Opus 5.5), v0.3.6
+- **Owner reported:**
+  - a guest could open a project the host didn't have open;
+  - selection boxes were offset (screenshot: about 1.3× too small and pulled toward the view centre);
+  - after opening a layout, "<name>'s settings change could not be applied. 1 change(s) are waiting" kept coming back, and settings changes never reached the others;
+  - "the preview didn't start" appeared although it had.
+- **Causes found live:**
+  - The Instances Bar only renders rows in view (11 of 151), so the target instance usually had no row.
+  - The owner's boxes match objects drawn in perspective at a Z elevation: `GetQuad()` is flat. Measured the editor's projection; see RESEARCH.
+  - "Zoom: 75%" was really 0.7463, and stale samples from another zoom put boxes 40 px off.
+  - The guest guards missed some routes.
+  - The preview check assumed a new `window.open`.
+- **Built:** D40 (`revealInBar`, async `selectInstance`), D41 (`perspectiveScale` / `projectPoint` / `fitView` in viewmap.ts, `zs` in presence, `toScreen`), D42 (`closeIntruders`, `getOpenProjects`), and the preview check (open preview windows count, 12 s).
+- **Verified live with two copies:**
+  - Tags edited on instance 153 of 151 reached Bob.
+  - Bob's box on an object at Z 200, at 75 % zoom with the Asset Browser open, fits the drawn text within ~1 px.
+  - A new project Bob created while a guest was closed within seconds; the room project stayed and sync still worked.
+  - Two F5 previews: no false warning.
+- **Not verified:**
+  - the owner's exact project;
+  - parallax layers with "Parallax in editor";
+  - a preview window that Construct reuses.
+- **Next:** owner retest; then effects reorder, aliases, macOS.
 
 ### 2026-11-19 · New objects on empty layouts (Claude Opus 5.5), v0.3.5
 - **Probed live (r506.4):**

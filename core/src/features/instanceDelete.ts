@@ -4,7 +4,7 @@
 export interface DeleteTarget { uid: number; layout: string; objectType: string }
 export interface DeleteAdapter {
   find(uid: number): DeleteTarget | null;
-  select(uid: number): boolean;
+  select(uid: number): boolean | Promise<boolean>;
   selected(): { uid?: number; objectType: string } | null;
   erase(uid: number): void | Promise<unknown>;
   wait(): Promise<void>;
@@ -14,7 +14,7 @@ export async function deleteThroughSelection(uid: number, layout: string, adapte
   try {
     const target = adapter.find(uid);
     if (!target) return true; // idempotent: already deleted
-    if (target.uid !== uid || target.layout !== layout || !adapter.select(uid)) return false;
+    if (target.uid !== uid || target.layout !== layout || !(await adapter.select(uid))) return false;
     const selected = adapter.selected();
     if (selected?.uid !== uid || selected.objectType !== target.objectType) return false;
     const check = adapter.find(uid);

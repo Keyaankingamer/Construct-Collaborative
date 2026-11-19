@@ -312,6 +312,7 @@ export class PropsReplay {
     if (this.running || this.suspended || !this.client.live || !this.queue.items.length || !health.enabled("layout") || this.busy()) return;
     this.running = true;
     drivingEditor.active = true;
+    const restoreScroll = this.keepBarScroll();
     try {
       await this.queue.drain(async ({ op, who }, current) => {
         if (this.busy()) return "wait";
@@ -319,9 +320,10 @@ export class PropsReplay {
         if ((op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid) {
           const doc = getActiveDoc();
           if (doc?.kind !== "layout" || doc.name !== op.layout || !this.instancesBar()) return "wait";
-          // The Instances Bar lists instances a moment after it opens (or after a paste): not a failure.
+          // The Instances Bar lists instances a moment after it opens: not a failure. (It only
+          // renders the rows in view; selectInstance scrolls to the others.)
           const uid = this.layout.uidOf(op.gid);
-          if (uid !== null && getSdk()?.project.GetInstanceByUID(uid) && !this.barLists(uid)) {
+          if (uid !== null && getSdk()?.project.GetInstanceByUID(uid) && !document.querySelector(`${SEL.instancesBar} ${SEL.treeItem}`)) {
             if (this.barWait?.op !== op) this.barWait = { op, since: performance.now() };
             if (performance.now() - this.barWait.since < 3000) return "wait"; // then try (and fail visibly) anyway
           }
@@ -331,11 +333,12 @@ export class PropsReplay {
           : op.k === "type.components" ? await this.components.apply(op, current)
           : op.k === "inst.tilemap" ? await this.tilemaps.apply(op, current)
           : op.k === "inst.delete" ? await this.applyDelete(op, who, current)
-          : op.k === "inst.layer" ? this.applyLayer(op) : this.apply(op);
+          : op.k === "inst.layer" ? await this.applyLayer(op) : await this.apply(op);
         if (!ok) console.warn("[CC] settings replay did not apply", op);
         return ok ? "applied" : "failed";
       });
     } finally {
+      restoreScroll();
       this.running = false;
       drivingEditor.active = false;
       this.renderPending();
@@ -383,7 +386,7 @@ export class PropsReplay {
     this.renderPending();
   }
 
-  private applyLayer(op: Extract<InstanceOp, { k: "inst.layer" }>): boolean {
+  private async applyLayer(op: Extract<InstanceOp, { k: "inst.layer" }>): Promise<boolean> {
     const sdk = getSdk();
     const uid = this.layout.uidOf(op.gid);
     if (!sdk || uid === null) return false;
@@ -396,7 +399,7 @@ export class PropsReplay {
     }
     const before = propsSubject();
     try {
-      if (!this.selectInstance(uid) || propsSubject()?.uid !== uid) return false;
+      if (!(await this.selectInstance(uid)) || propsSubject()?.uid !== uid) return false;
       const row = [...document.querySelectorAll(`${SEL.propertiesBar} ${SEL.propRow}`)].find((r) => {
         const ref = rowRefOf(r);
         return ref?.section.toLowerCase() === "common" && ref.label === "Layer";
@@ -412,7 +415,7 @@ export class PropsReplay {
       this.layout.noteLayerApplied(uid, op.layer);
       return true;
     } finally {
-      if (before?.uid !== undefined) this.selectInstance(before.uid);
+      if (before?.uid !== undefined) await this.selectInstance(before.uid);
       else if (before) this.selectObjectType(before.objectType);
     }
   }
@@ -439,7 +442,7 @@ export class PropsReplay {
       });
     } finally {
       if (generation === this.generation) {
-        if (before?.uid !== undefined && sdk.project.GetInstanceByUID(before.uid)) this.selectInstance(before.uid);
+        if (before?.uid !== undefined && sdk.project.GetInstanceByUID(before.uid)) await this.selectInstance(before.uid);
         else if (before) this.selectObjectType(before.objectType);
       }
     }
@@ -450,14 +453,15 @@ export class PropsReplay {
     return true;
   }
 
-  /** Select the target, set the row, restore the user's selection: all in this task (no flicker). */
-  private apply(op: PropsSetOp): boolean {
+  /** Select the target, set the row, restore the user's selection. (Selecting can wait a few ms
+   *  while the Instances Bar scrolls to the instance; the bar is invisible unless the user opened it.) */
+  private async apply(op: PropsSetOp): Promise<boolean> {
     const before = propsSubject();
     let ok = false;
     try {
       if (op.gid) {
         const uid = this.layout.uidOf(op.gid);
-        if (uid === null || !this.selectInstance(uid)) return false;
+        if (uid === null || !(await this.selectInstance(uid))) return false;
         if (propsSubject()?.uid !== uid) return false;
       } else if (!this.selectObjectType(op.objectType) || propsSubject()?.objectType !== op.objectType) return false;
       const row = findRow(op);
@@ -465,7 +469,7 @@ export class PropsReplay {
       ok = !!control && setControl(control, op.value);
     } finally {
       // put the user's own selection back
-      if (before?.uid !== undefined) this.selectInstance(before.uid);
+      if (before?.uid !== undefined) await this.selectInstance(before.uid);
       else if (before) this.selectObjectType(before.objectType);
     }
     return ok;
@@ -559,7 +563,7 @@ export class PropsReplay {
       }
       hide.remove();
       if (generation === this.generation) {
-        if (before?.uid !== undefined) this.selectInstance(before.uid);
+        if (before?.uid !== undefined) await this.selectInstance(before.uid);
         else if (before) this.selectObjectType(before.objectType);
         if (focus?.isConnected) focus.focus({ preventScroll: true });
       }
@@ -593,7 +597,7 @@ export class PropsReplay {
    * Construct sends that to whichever pane it considers active (live test: it asked to delete
    * the whole layer from the Layers bar). Kept invisible like the other replays. */
   private async eraseInstance(uid: number): Promise<boolean> {
-    const item = this.barItem(uid);
+    const item = await this.revealInBar(uid);
     if (!item) return false;
     const hide = h("style", {}, `${SEL.menuItem} { opacity: 0 !important; }`);
     document.head.append(hide);
@@ -615,14 +619,48 @@ export class PropsReplay {
       hide.remove();
     }
   }
-  private barLists(uid: number): boolean {
-    return !!this.barItem(uid);
+  /** The bar's item for `uid`, scrolling its list until Construct renders it. The list only has rows
+   *  for what's in view (live test: 11 rows of 151 instances), so off-screen instances aren't in the
+   *  DOM at all: in a real project most settings changes failed ("could not be applied"). */
+  private async revealInBar(uid: number): Promise<Element | null> {
+    const found = this.barItem(uid);
+    if (found) return found;
+    const tree = document.querySelector(SEL.instancesTree) as HTMLElement | null;
+    if (!tree || tree.clientHeight <= 0) return null;
+    const page = Math.max(20, tree.clientHeight - 30); // pages overlap by a row
+    const firstRow = () => tree.querySelector(`${SEL.treeItem} ${SEL.treeItemName}`)?.textContent ?? "";
+    for (let top = 0; top < tree.scrollHeight; top += page) {
+      const was = firstRow();
+      tree.scrollTop = top;
+      tree.dispatchEvent(new Event("scroll"));
+      // Rows are re-rendered a few ms after the scroll (verified r506.4).
+      for (let i = 0; i < 15; i++) {
+        const item = this.barItem(uid);
+        if (item) return item;
+        if (i > 1 && firstRow() !== was) break;
+        await sleep(10);
+      }
+      const item = this.barItem(uid);
+      if (item) return item;
+    }
+    return null;
   }
 
-  private selectInstance(uid: number): boolean {
-    const wrap = this.barItem(uid);
+  private async selectInstance(uid: number): Promise<boolean> {
+    const wrap = await this.revealInBar(uid);
     if (wrap) synthClick(wrap);
     return !!wrap;
+  }
+
+  /** Put the Instances Bar's list back where the user had it (replays scroll it). */
+  private keepBarScroll(): () => void {
+    const tree = document.querySelector(SEL.instancesTree) as HTMLElement | null;
+    const top = tree?.scrollTop ?? 0;
+    return () => {
+      if (!tree?.isConnected || tree.scrollTop === top) return;
+      tree.scrollTop = top;
+      tree.dispatchEvent(new Event("scroll"));
+    };
   }
 
   private selectObjectType(name: string): boolean {

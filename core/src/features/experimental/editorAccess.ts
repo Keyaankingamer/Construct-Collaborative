@@ -4,9 +4,9 @@ export interface EditorAccess {
   replaying(): boolean;
   idle(): boolean;
   selectObjectType(name: string): boolean;
-  selectInstance(uid: number): boolean;
+  selectInstance(uid: number): Promise<boolean>;
   instancesBar(): Element | null;
-  setLayer(uid: number, layout: string, layer: string): boolean;
+  setLayer(uid: number, layout: string, layer: string): Promise<boolean>;
   /** Delete one (already selected) instance through its Instances Bar context menu. */
   eraseInstance(uid: number): Promise<boolean>;
 }

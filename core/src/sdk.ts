@@ -13,6 +13,8 @@ export interface SdkWorldInstance {
   GetAngle(): number; SetAngle(a: number): void;
   GetOpacity?(): number; SetOpacity?(o: number): void;
   GetQuad(): SdkQuad;
+  /** own + layer Z elevation (verified r506.4) */
+  GetTotalZElevation?(): number;
   GetPropertyValue?(id: string): unknown;
   SetPropertyValue?(id: string, v: unknown): void;
   GetLayout(): SdkLayout | null;

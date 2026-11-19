@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.5";
+export const CORE_VERSION = "0.3.6";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -55,8 +55,9 @@ export interface Presence {
   doc?: DocRef | null;
   openDocs?: DocRef[];
   cursor?: Cursor;
-  /** quads: per selected instance, [tlx,tly,trx,try,brx,bry,blx,bly] in layout coordinates. */
-  selLayout?: { layout: string; uids: number[]; quads?: number[][] } | null;
+  /** quads: per selected instance, [tlx,tly,trx,try,brx,bry,blx,bly] in layout coordinates;
+   *  zs: each instance's total Z elevation (it's drawn in perspective; older clients omit it). */
+  selLayout?: { layout: string; uids: number[]; quads?: number[][]; zs?: number[] } | null;
   /** Object settings being edited (properties bar / its dialogs): others' properties bar is locked. */
   editingProps?: { objectType: string; uid: number | null } | null;
   /** Event rows being dragged to a new place in an event sheet (shown to others while it lasts). */

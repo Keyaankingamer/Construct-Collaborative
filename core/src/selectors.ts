@@ -66,6 +66,9 @@ export const SEL = {
   // View → Bars → Instances Bar (r506.4): a floating ui-pane listing the active layout's instances as
   // tree items "Name - UID"; clicking one selects that instance (properties bar updates synchronously).
   instancesBar: "#instanceBar",
+  // The bar's scrolling list. It only renders the rows in view (~10 of 151, verified r506.4): rows
+  // for other instances appear a few ms after scrolling it.
+  instancesTree: "#instanceBar ui-tree",
   // Instance variables (r506.4): properties bar "Instance variables" link → this dialog: a ui-table
   // whose rows (ui-table-row, not [filler]) have cells [columnname=name|type|initial-value|show|description]
   // ("show" = an icon when ticked). Footer link "Add new instance variable"; right-click a row →

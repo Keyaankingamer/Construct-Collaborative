@@ -116,7 +116,7 @@ export class TilemapSync {
       if (!inst || inst.GetLayout()?.GetName() !== doc.name) return void (this.dirty = null);
       const before = propsSubject();
       const got = await this.export(uid);
-      if (before?.uid !== undefined && before.uid !== uid && propsSubject()?.uid !== before.uid) this.access.selectInstance(before.uid);
+      if (before?.uid !== undefined && before.uid !== uid && propsSubject()?.uid !== before.uid) await this.access.selectInstance(before.uid);
       if (this.dirty === uid) this.dirty = null;
       if (!got) return this.fail("Your tilemap painting couldn't be read, so it wasn't shared. Paint again to retry, or have the host share the project.");
       this.fail(null);
@@ -178,7 +178,7 @@ export class TilemapSync {
       view?.restore();
       hide.remove();
       if (current()) {
-        if (before?.uid !== undefined && before.uid !== uid) this.access.selectInstance(before.uid);
+        if (before?.uid !== undefined && before.uid !== uid) await this.access.selectInstance(before.uid);
         else if (before && before.uid === undefined) this.access.selectObjectType(before.objectType);
         if (focus?.isConnected) focus.focus({ preventScroll: true });
       }
@@ -199,7 +199,7 @@ export class TilemapSync {
   private async showBar(uid: number, current: () => boolean): Promise<{ bar: Element; restore: () => void } | null> {
     let changed = false;
     if (tilemapBarSubject()?.uid !== uid) {
-      if (propsSubject()?.uid !== uid && !this.access.selectInstance(uid)) return null;
+      if (propsSubject()?.uid !== uid && !(await this.access.selectInstance(uid))) return null;
       if (!(await until(() => propsSubject()?.uid === uid, current, 1000))) return null;
       changed = true;
     }

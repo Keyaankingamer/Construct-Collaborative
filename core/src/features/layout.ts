@@ -17,7 +17,7 @@ import { probeActiveLayout } from "./layoutProbe.js";
 import { health } from "../health.js";
 import { diffProps, discoverIds, readProps, writeProps } from "./props.js";
 import { isDrag, marqueeRect, pointInQuad } from "./marquee.js";
-import { layoutToScreen, marginFromSample, medianRounded, solveMap, type Sample } from "./viewmap.js";
+import { fitView, layoutToScreen, perspectiveScale, projectPoint, solveMap, type AxisSample, type Sample } from "./viewmap.js";
 
 const makeColor = (r: number, g: number, b: number, a: number) => {
   const C = (globalThis as { SDK?: { Color?: new (r: number, g: number, b: number, a: number) => unknown } }).SDK?.Color;
@@ -37,9 +37,10 @@ export class LayoutSync {
   onRemoteLayer: ((layout: string, gid: string, layer: string, who: string) => void) | null = null;
   private maps = new Map<string, ViewMap>();
   /** measured layout margins (exact mapping), recent samples, and this frame's view of each layout */
-  private margins = new Map<string, { x: number; y: number }>();
-  private marginSamples = new Map<string, [number, number][]>();
-  private view = new Map<string, { mx: number; my: number; zoom: number; left: number; top: number; sl: number; st: number }>();
+  /** margins (layout units) and the real zoom measured at the shown zoom `shown` (see fitView) */
+  private margins = new Map<string, { x: number; y: number; shown: number; zoom: number }>();
+  private marginSamples = new Map<string, { shown: number; xs: AxisSample[]; ys: AxisSample[] }>();
+  private view = new Map<string, { mx: number; my: number; zoom: number; left: number; top: number; sl: number; st: number; cx: number; cy: number; ch: number }>();
   private samples = new Map<string, Sample[]>();
   private overlay: HTMLElement;
   private tracker: InstanceTracker;
@@ -133,11 +134,17 @@ export class LayoutSync {
       const sc = pane.querySelector(SEL.layoutScroll) as HTMLElement | null;
       if (sc && Number.isFinite(st.zoom) && st.zoom > 0) {
         const r = sc.getBoundingClientRect();
-        const list = this.marginSamples.get(layout) ?? [];
-        list.push([marginFromSample(cx, r.left, sc.scrollLeft, st.zoom, st.lx), marginFromSample(cy, r.top, sc.scrollTop, st.zoom, st.ly)]);
-        if (list.length > 9) list.shift();
-        this.marginSamples.set(layout, list);
-        this.margins.set(layout, { x: medianRounded(list.map((m) => m[0])), y: medianRounded(list.map((m) => m[1])) });
+        // Samples from another zoom level are dropped: they put boxes 40 px off (live test).
+        let set = this.marginSamples.get(layout);
+        if (!set || set.shown !== st.zoom) this.marginSamples.set(layout, (set = { shown: st.zoom, xs: [], ys: [] }));
+        set.xs.push([st.lx, cx - r.left + sc.scrollLeft]);
+        set.ys.push([st.ly, cy - r.top + sc.scrollTop]);
+        if (set.xs.length > 15) {
+          set.xs.shift();
+          set.ys.shift();
+        }
+        const fit = fitView(set.xs, set.ys, st.zoom);
+        if (fit) this.margins.set(layout, { x: fit.mx, y: fit.my, shown: st.zoom, zoom: fit.zoom });
       }
       if (!this.client.live) return;
       send(layout, st.lx, st.ly);
@@ -192,7 +199,13 @@ export class LayoutSync {
       let onObject = false;
       for (const [uid, inst] of this.raw) {
         const q = quadArr(inst);
-        if (q && pointInQuad(q, d.lx, d.ly, uid === sel ? handle : 0)) {
+        if (!q) continue;
+        const z = zOf(inst);
+        // Elevated objects are drawn in perspective: test where they appear on screen.
+        const pts = z ? [0, 2, 4, 6].map((k) => this.toScreen(d.layout, q[k], q[k + 1], z)) : null;
+        const hit = !pts ? pointInQuad(q, d.lx, d.ly, uid === sel ? handle : 0)
+          : pts.every((p) => p) && pointInQuad(pts.flatMap((p) => [p!.x, p!.y]), d.cx, d.cy, uid === sel ? 10 : 0);
+        if (hit) {
           onObject = true;
           break;
         }
@@ -222,6 +235,17 @@ export class LayoutSync {
     return m ? { x: m.ox + x * m.s, y: m.oy + y * m.s, s: m.s } : null;
   }
 
+  /** Layout point on an object at total Z elevation `z` → screen, where Construct draws it: objects
+   *  above Z = 0 are drawn in perspective (owner report: boxes on such objects were offset and too
+   *  small). Null if it can't be placed. */
+  private toScreen(layout: string, x: number, y: number, z: number): { x: number; y: number } | null {
+    const p = this.toClient(layout, x, y);
+    const v = this.view.get(layout);
+    if (!p || !z || !v) return p;
+    const k = perspectiveScale(v.ch, v.zoom, z);
+    return k === null ? null : projectPoint(p.x, p.y, v.cx, v.cy, k);
+  }
+
   /** Once per frame: each visible layout's scroll, position and zoom (for toClient). */
   private readViews() {
     this.view.clear();
@@ -230,10 +254,14 @@ export class LayoutSync {
       const mg = layout && this.margins.get(layout);
       const sc = pane.querySelector(SEL.layoutScroll) as HTMLElement | null;
       if (!layout || !mg || !sc) continue;
-      const zoom = this.statusOf(pane).zoom;
-      if (!Number.isFinite(zoom) || zoom <= 0) continue;
+      const shown = this.statusOf(pane).zoom;
+      if (!Number.isFinite(shown) || shown <= 0) continue;
+      // The measured zoom while the readout is unchanged; margins don't depend on the zoom.
+      const zoom = mg.shown === shown ? mg.zoom : shown;
       const r = sc.getBoundingClientRect();
-      this.view.set(layout, { mx: mg.x, my: mg.y, zoom, left: r.left, top: r.top, sl: sc.scrollLeft, st: sc.scrollTop });
+      // the canvas: its centre is the vanishing point (default 50 %, 50 %), its height sets the camera
+      const c = (pane.querySelector(SEL.layoutCanvasWrap) ?? sc).getBoundingClientRect();
+      this.view.set(layout, { mx: mg.x, my: mg.y, zoom, left: r.left, top: r.top, sl: sc.scrollLeft, st: sc.scrollTop, cx: c.left + c.width / 2, cy: c.top + c.height / 2, ch: c.height });
     }
   }
 
@@ -275,7 +303,8 @@ export class LayoutSync {
     // selection boxes (quads sent by the selecting user, in layout coordinates)
     if (p.selLayout?.layout === layout && p.selLayout.quads) {
       p.selLayout.quads.forEach((q, i) => {
-        const pts = [0, 2, 4, 6].map((k) => this.toClient(layout, q[k], q[k + 1]));
+        const z = p.selLayout!.zs?.[i] ?? 0;
+        const pts = [0, 2, 4, 6].map((k) => this.toScreen(layout, q[k], q[k + 1], z));
         if (pts.some((x) => !x)) return;
         const [a, b, , d] = pts as { x: number; y: number }[];
         const w = Math.hypot(b.x - a.x, b.y - a.y);
@@ -368,10 +397,11 @@ export class LayoutSync {
     this.mySelUid = uid;
     const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
     const quad = inst?.GetQuad ? quadArr(inst) : null;
-    const selKey = JSON.stringify([doc.name, uid, quad]);
+    const z = inst ? zOf(inst) : 0;
+    const selKey = JSON.stringify([doc.name, uid, quad, z]);
     if (selKey !== this.lastSelKey) {
       this.lastSelKey = selKey;
-      this.client.setPresence({ selLayout: inst && quad ? { layout: doc.name, uids: [uid!], quads: [quad] } : null });
+      this.client.setPresence({ selLayout: inst && quad ? { layout: doc.name, uids: [uid!], quads: [quad], zs: [z] } : null });
     }
 
     // create / delete / transform diff for the active layout
@@ -654,8 +684,9 @@ export class LayoutSync {
       if (d.layout !== layout) continue;
       const inst = this.raw.get(uid) ?? (getSdk()?.project.GetInstanceByUID(uid) as SdkWorldInstance | null);
       const q = inst ? quadArr(inst) : null;
-      if (!q) continue;
-      const xs = [0, 2, 4, 6].map((k) => this.toClient(layout, q[k], q[k + 1]));
+      if (!q || !inst) continue;
+      const z = zOf(inst);
+      const xs = [0, 2, 4, 6].map((k) => this.toScreen(layout, q[k], q[k + 1], z));
       if (xs.some((p) => !p)) continue;
       const pts = xs as { x: number; y: number }[];
       const l = Math.min(...pts.map((p) => p.x)), t = Math.min(...pts.map((p) => p.y));
@@ -669,6 +700,16 @@ export class LayoutSync {
 
 function readT(i: SdkWorldInstance): Transform {
   return { x: i.GetX(), y: i.GetY(), w: i.GetWidth(), h: i.GetHeight(), angle: i.GetAngle(), opacity: i.GetOpacity?.() };
+}
+
+/** Total Z elevation (own + layer); 0 if unknown. */
+function zOf(i: SdkWorldInstance): number {
+  try {
+    const z = i.GetTotalZElevation?.() ?? 0;
+    return Number.isFinite(z) ? z : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function quadArr(i: SdkWorldInstance): number[] | null {

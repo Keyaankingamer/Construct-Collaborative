@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutToScreen, marginFromSample, medianRounded, solveMap } from "../src/features/viewmap.js";
+import { fitView, layoutToScreen, marginFromSample, medianRounded, perspectiveScale, projectPoint, solveMap } from "../src/features/viewmap.js";
 
 describe("solveMap", () => {
   // Real readings (r506.4): 75 % zoom, screen (1000,420) ↔ layout (402,240), (1200,600) ↔ (670,481)
@@ -47,5 +47,40 @@ describe("scroll-container mapping", () => {
   });
   it("median ignores a lagged reading", () => {
     expect(medianRounded([1000, 1000.4, 1087, 999.8])).toBe(1000);
+  });
+});
+
+describe("perspective (Z elevation)", () => {
+  // Measured live (r506.4): 1034 px tall view, text on a layer at Z elevation 200 (100 % zoom) and
+  // 800 (50 % zoom) was drawn 1.192× and 1.479× larger, centred on the view.
+  it("matches Construct's drawing", () => {
+    expect(perspectiveScale(1034, 1, 200)).toBeCloseTo(1.19, 2);
+    expect(perspectiveScale(1034, 0.5, 800)).toBeCloseTo(1.472, 2);
+    expect(perspectiveScale(1034, 1, 0)).toBe(1);
+    expect(perspectiveScale(1034, 1, 5000)).toBeNull(); // behind the camera
+  });
+  it("magnifies about the view centre", () => {
+    expect(projectPoint(920.8, 254.6, 1019, 550.6, 1.479)).toEqual({ x: expect.closeTo(873.8, 0), y: expect.closeTo(112.8, 0) });
+    expect(projectPoint(1019, 550.6, 1019, 550.6, 2)).toEqual({ x: 1019, y: 550.6 });
+  });
+});
+
+describe("fitView", () => {
+  // Live (r506.4): "Zoom: 75%" shown, real zoom 0.7463, layout margins 1000 × 1000.
+  const real = 0.7463;
+  const pts = [[0, 79], [268, 213], [536, 347], [804, 146], [134, 548], [670, 615]];
+  const xs = pts.map(([x]) => [x, (1000 + x) * real] as [number, number]);
+  const ys = pts.map(([, y]) => [y, (1000 + y) * real] as [number, number]);
+  it("measures the real zoom behind a rounded readout", () => {
+    const f = fitView(xs, ys, 0.75)!;
+    expect(f.zoom).toBeCloseTo(real, 4);
+    expect([f.mx, f.my]).toEqual([1000, 1000]);
+  });
+  it("uses the shown zoom until the samples span enough", () => {
+    expect(fitView(xs.slice(0, 1), ys.slice(0, 1), 0.75)!.zoom).toBe(0.75);
+  });
+  it("stays within the readout's rounding", () => {
+    const far = pts.map(([x]) => [x, (1000 + x) * 0.7] as [number, number]);
+    expect(fitView(far, far, 0.75)!.zoom).toBe(0.745);
   });
 });

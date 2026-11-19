@@ -23,8 +23,9 @@ import { log, quiet, sleep, synthClick, uuid } from "../dom.js";
 const ACK_TIMEOUT = 2500;
 const OWN_TIMEOUT = 2500;
 const APPLY_TIMEOUT = 6000;
-/** If no preview window opened this long after replaying, say so and let the next try through. */
-const PREVIEW_CHECK = 4000;
+/** If no preview window opened this long after replaying, say so and let the next try through.
+ *  Long: a big project can take seconds to prepare before Construct opens the window. */
+const PREVIEW_CHECK = 12_000;
 
 export class PreviewSync {
   private busy = false;
@@ -33,6 +34,8 @@ export class PreviewSync {
   /** after a sync, previews pass straight through for a moment (e.g. if the replay didn't start one) */
   private bypassUntil = 0;
   private lastWindowOpen = 0;
+  /** windows Construct opened (previews); a preview into one still open doesn't call window.open */
+  private opened: WeakRef<Window>[] = [];
 
   constructor(
     private client: CollabClient,
@@ -46,7 +49,9 @@ export class PreviewSync {
     const open = window.open;
     window.open = function (this: Window, ...args: Parameters<typeof window.open>) {
       self.lastWindowOpen = performance.now();
-      return open.apply(this, args);
+      const w = open.apply(this, args);
+      if (w) self.opened = [...self.opened.filter((r) => r.deref() && !r.deref()!.closed), new WeakRef(w)].slice(-8);
+      return w;
     } as typeof window.open;
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this;
@@ -194,11 +199,14 @@ export class PreviewSync {
     await startPreview();
     // If Construct didn't open a preview, don't leave the user stuck: say so and let the next
     // press go straight through (everything is synced by now anyway).
-    setTimeout(() => {
-      if (this.lastWindowOpen !== before) return;
+    // A new window, or a preview window that's still open (Construct reloads it instead of opening
+    // another: owner report, the warning appeared although the preview had started).
+    const started = () => this.lastWindowOpen !== before || this.opened.some((r) => r.deref() && !r.deref()!.closed);
+    quiet((async () => {
+      if (await this.until(started, PREVIEW_CHECK)) return;
       this.bypassUntil = performance.now() + 20_000;
       this.ui.toast("Everyone's changes are in, but the preview didn't start. Press F5 (or Preview) again.", "#FFC53D", 8000);
-    }, PREVIEW_CHECK);
+    })());
   }
 
   /** Another collaborator is about to preview: push our unsent changes, then say we're done. */

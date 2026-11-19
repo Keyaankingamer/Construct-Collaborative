@@ -17,8 +17,8 @@ import type { LayoutSync } from "./layout.js";
 import type { PropsReplay } from "./propsReplay.js";
 import { app } from "../app.js";
 import { SEL } from "../selectors.js";
-import { clickMenuPath, getDocTabs, getProjectFiles, getProjectName } from "../editor.js";
-import { catchDownload, every, h, log, quiet, sleep } from "../dom.js";
+import { clickMenuPath, getDocTabs, getOpenProjects, getProjectFiles, getProjectName } from "../editor.js";
+import { catchDownload, every, h, log, quiet, sleep, synthClick } from "../dom.js";
 import { snapshotProject } from "./structure.js";
 import { ADDON_ID } from "../addon.js";
 
@@ -71,6 +71,10 @@ export class ProjectShare {
   private card: HTMLElement | null = null;
   private download: { info: ProjectInfo; started: number; cancelled: boolean; gotFirst: boolean } | null = null;
   private opening = false;
+  /** Projects a guest may have open: what was open when they joined, and every room project. */
+  private allowed = new Set<string>();
+  private intruder: string | null = null;
+  private closing = false;
 
   constructor(
     private client: CollabClient,
@@ -87,6 +91,7 @@ export class ProjectShare {
       if (this.download) this.fail("The host's project changed while you were downloading it. The new version will be offered in a moment.");
     });
     client.on("status", (s) => {
+      if (s === "live") this.allowed = new Set(getOpenProjects().map((p) => p.key));
       if (s === "live" && this.client.project) this.onProject(this.client.project);
       if (s === "offline") this.closeCard();
     });
@@ -354,6 +359,7 @@ export class ProjectShare {
 
   /** A client has some other project open than the room's: say so (syncing it would make a mess). */
   private clientCheck() {
+    this.closeIntruders();
     const info = this.client.project;
     if (!this.client.live || this.hosting() || !info || this.opening || this.download) return void this.ui.banner("wrongproject", null);
     const name = getProjectName();
@@ -366,6 +372,42 @@ export class ProjectShare {
         this.showOffer(info);
       },
     });
+  }
+
+  /** Backstop for the guards below (owner report: a guest opened another project anyway, e.g.
+   *  through Open's submenu or the start page). A project a guest opens while in the room that isn't
+   *  the room's is closed again. Projects open before joining get the red banner instead. */
+  private closeIntruders() {
+    if (!this.blocked() || this.opening || this.download || this.closing) return void (this.intruder = null);
+    const open = getOpenProjects();
+    // Nothing open at all (not even a project with its tabs closed): forget what was allowed, so a
+    // new project that happens to have an old one's name and file isn't let through.
+    if (!open.length && !document.querySelector(SEL.treeProject)) this.allowed.clear();
+    // The room's project, while it's the only one open (two can share a name, e.g. "New project").
+    const room = this.client.project?.name;
+    if (room && open.length === 1 && open[0].name === room) this.allowed.add(open[0].key);
+    const other = open.find((p) => !this.allowed.has(p.key));
+    if (!other) return void (this.intruder = null);
+    // Seen on two checks with no dialog up: the project has finished opening.
+    if (this.intruder !== other.key || document.querySelector(SEL.openDialog)) return void (this.intruder = other.key);
+    this.intruder = null;
+    this.closing = true;
+    const { name, key } = other;
+    quiet((async () => {
+      try {
+        if (!other.active) {
+          synthClick(other.tab);
+          await sleep(300);
+        }
+        // Close Project closes the active project: make sure it's that one.
+        if (getOpenProjects().find((p) => p.active)?.key !== key) return;
+        log(`closing "${name}": guests can't open projects in a room`);
+        await clickMenuPath(["Project", "Close project"]);
+        this.ui.toast(`"${name}" was closed: while you're in a room, only the host opens projects. Leave the room to work on it.`, "#FFC53D", 9000);
+      } finally {
+        this.closing = false;
+      }
+    })());
   }
 
   // ------------------------------------------------------------------ clients can't open projects
