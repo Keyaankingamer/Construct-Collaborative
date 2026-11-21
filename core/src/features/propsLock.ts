@@ -58,9 +58,19 @@ export class PropsLock {
     private client: CollabClient,
     private ui: UI,
   ) {
+    let soon = false;
     const touch = (e: Event) => {
       const t = e.target as Element | null;
-      if (e.isTrusted && t?.closest?.(SEL.propertiesBar) && !this.lockedFor()) this.lastTouch = performance.now();
+      if (!e.isTrusted || !t?.closest?.(SEL.propertiesBar) || this.lockedFor()) return;
+      this.lastTouch = performance.now();
+      // D62: take the lock on the next frame (was up to 250 ms later), so two people starting to
+      // edit the same object's properties at once find out sooner.
+      if (soon) return;
+      soon = true;
+      requestAnimationFrame(() => {
+        soon = false;
+        this.tick();
+      });
     };
     for (const type of ["pointerdown", "keydown", "input", "change", "focusin"]) document.addEventListener(type, touch, true);
     this.installGuard();

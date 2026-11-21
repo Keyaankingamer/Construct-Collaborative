@@ -15,6 +15,8 @@ export const SEL = {
   openDialog: "dialog[open]", // any modal (welcome tour, sign-in prompts…) (r506.4)
   addonInstallDialog: "dialog#addonConfirmInstallDialog[open]", // "Install Construct 3 addon" [Install] [Cancel] (r506.4)
   inputDialog: "dialog#inputDialog[open]", // text prompt, e.g. "Download a copy: Enter the name of the file…" [OK] [Cancel] (r506.4)
+  /** "The project 'X' has unsaved changes. What would you like to do?" [Save & close] [Don't save] [Cancel] (✅ r506.4) */
+  unsavedChangesDialog: "dialog#confirmMultipleDialog[open]",
   confirmCheckDialog: "dialog#confirmCheckDialog[open]", // e.g. "Open second project" [Close previous project] [Open both projects] (r506.4)
   // Generic yes/no confirmation, e.g. "Delete layer … Are you sure?" [Delete] [Cancel] (r506.4)
   confirmDialog: "dialog#confirmDialog",
@@ -162,9 +164,13 @@ export const SEL = {
   layoutStatusMouse: ".layoutViewStatusMouse", // "Mouse: (291, 234)"
   layoutStatus: ".layoutViewStatus", // contains "Zoom: 100%"
 
-  // --- animations / image editor (🧪 UNVERIFIED: spike S9, confirm on a licensed editor) ---
+  // --- animations / image editor (✅ verified r506.4, owner round 10: one dialog for every kind) ---
   imageEditorDialog: "dialog#animationsEditorDialog, dialog#imageEditorDialog, dialog[id*='nimation'], dialog[id*='mageEditor']",
-  imageEditorCaption: /(?:Edit image|Animations editor|Edit animations)\s*[:\-–]\s*(.+)$/i,
+  // Its caption: "Animations Editor: Hero" (Sprite), "Image Editor: Panel" (9-patch), "Tiled Background
+  // Editor: Tiles"…, so any "… Editor: <object type>".
+  imageEditorCaption: /^[^:]*(?:editor|edit image|edit animations)\s*[:\-–]\s*(.+)$/i,
+  /** The editor's work areas (canvas, tools, frames, animations, properties), not its title bar. */
+  imageEditorWork: "ui-animation-editor-panel, ui-palette",
 } as const;
 
 /** UNVERIFIED_UI: all selectors below are assumptions, NOT r506.4 observations.

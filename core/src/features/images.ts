@@ -24,12 +24,29 @@ export class ImageLocks {
   private editing: { typeName: string; el: Element } | null = null;
   /** Lock keys the user asked to be told about when they become free. */
   private watching = new Set<string>();
+  private lastBeat = 0;
 
   constructor(
     private client: CollabClient,
     private ui: UI,
   ) {
     every(300, () => health.enabled("images") && this.tick());
+    // D63: react the moment an editor opens (was up to 300 ms later), so a locked one closes before
+    // the user can draw in it.
+    let soon = false;
+    const onDom = () => {
+      if (soon) return;
+      soon = true;
+      queueMicrotask(() => {
+        soon = false;
+        if (health.enabled("images")) this.tick();
+      });
+    };
+    // only dialogs opening (the open attribute) and top-level insertions: a subtree childList observer fires for
+    // every event sheet row Construct renders
+    new MutationObserver(onDom).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
+    new MutationObserver(onDom).observe(document.body, { childList: true });
+    this.installGuard();
     client.on("lock", (key, holder) => {
       if (!holder && key.startsWith("img:")) this.ui.banner(key, null); // lock banner no longer applies
       if (!holder && this.watching.delete(key)) {
@@ -59,9 +76,31 @@ export class ImageLocks {
       this.editing = null;
       this.client.setPresence({ editingImagesOf: null }, true);
       quiet(this.publish(done.typeName));
-    } else if (this.editing) {
+    } else if (this.editing && Date.now() - this.lastBeat > 5000) {
+      this.lastBeat = Date.now();
       this.client.acquireLock(`img:${this.editing.typeName}`, 120_000); // heartbeat refresh
     }
+  }
+
+  /** Until the server confirms our lock, input in the editor's work areas is held back (D63): two
+   *  people opening the same object's editor at the same moment can't both start drawing. */
+  private installGuard() {
+    let lastHint = 0;
+    const guard = (e: Event) => {
+      const ed = this.editing;
+      if (!e.isTrusted || !ed || !this.client.live || this.client.lockHolder(`img:${ed.typeName}`) === "me") return;
+      const t = e.target as Element | null;
+      if (!t?.closest?.(SEL.imageEditorDialog)) return;
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !t.closest(SEL.imageEditorWork)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type === "pointerdown" || e.type === "keydown") {
+        if (Date.now() - lastHint > 1500) this.ui.toast(`Checking nobody else is editing ${ed.typeName}'s images…`, undefined, 1500);
+        lastHint = Date.now();
+      }
+    };
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick", "keydown", "wheel", "drop"])
+      window.addEventListener(type, guard, { capture: true, passive: false });
   }
 
   private kickOut(holderSid: string, el?: Element, typeName?: string) {
@@ -69,6 +108,8 @@ export class ImageLocks {
     const color = this.client.members.get(holderSid)?.user.color;
     const target = el ?? this.editing?.el;
     const tn = typeName ?? this.editing?.typeName ?? "this object";
+    // Bumped after we'd started (both opened it at the same moment): stop saying we're editing it.
+    if (this.editing) this.client.setPresence({ editingImagesOf: null }, true);
     this.editing = null;
     if (target) {
       synthKey(target, "Escape", "Escape", 27);

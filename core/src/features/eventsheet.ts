@@ -25,6 +25,13 @@ export class EventSheetSync {
   private applying = false;
   private capturing = false;
   private quietUntil = 0;
+  /** When the last batch of collaborator changes started applying (D62). */
+  private batchStart = 0;
+  /** The user's last trusted input inside an event sheet (pointer, key, paste…), D62. */
+  private sheetInputAt = 0;
+  /** After a batch: the user's selection to keep while Construct may still reselect pasted rows. */
+  private settling: { sheet: string; saved: { paths: Path[]; els: (Element | null)[] }; token: number } | null = null;
+  private settleToken = 0;
   private queue = new Map<string, EventOp[]>(); // remote ops waiting for the sheet to be visible
   private overlay: HTMLElement;
   private typing: TypingState | null = null;
@@ -54,8 +61,24 @@ export class EventSheetSync {
       if (op.k.startsWith("ev.")) ui.toast(`Your event change was not shared: ${reason}. If sheets look different, open it and use "Resync this sheet" in the Collab panel.`, "#FFC53D", 8000);
     });
 
-    // Watch for sheet views appearing/disappearing.
+    // Watch for sheet views appearing/disappearing: on the next frame after the user acts (D62),
+    // and every 700 ms as a backstop.
     every(700, () => this.scanSheets());
+    let scanSoon = false;
+    const soon = () => {
+      if (scanSoon) return;
+      scanSoon = true;
+      requestAnimationFrame(() => {
+        scanSoon = false;
+        this.scanSheets();
+      });
+    };
+    for (const t of ["pointerdown", "pointerup", "keydown", "keyup", "paste", "cut", "drop", "input"])
+      window.addEventListener(t, (e) => {
+        if (!e.isTrusted) return;
+        if ((e.target as Element | null)?.closest?.(SEL.eventSheetPane)) this.sheetInputAt = performance.now();
+        if (t !== "input") soon();
+      }, { capture: true, passive: true });
     every(1000, () => this.driftCheck());
     this.installDialogWatch();
     this.installRowLockGuard();
@@ -90,8 +113,8 @@ export class EventSheetSync {
       const st = this.sheets.get(name);
       if (!st || st.root !== root) {
         st?.observer.disconnect();
-        // D60: 40 ms after Construct stops changing the rows (was 120 ms)
-        const later = debounce(() => this.onMutation(name), 40);
+        // D62: 20 ms after Construct stops changing the rows (was 40 ms in 0.3.12, 120 ms before)
+        const later = debounce(() => this.onMutation(name), 20);
         const state: SheetState = { tree: parseContainer(root), observer: null as unknown as MutationObserver, root, dirty: false };
         state.observer = new MutationObserver(() => {
           state.dirty = true;
@@ -123,9 +146,10 @@ export class EventSheetSync {
     if (this.applying || this.capturing || !health.enabled("events")) return;
     const st = this.sheets.get(name);
     if (!st) return;
-    if (performance.now() < this.quietUntil) {
-      // Construct finishes rendering pasted rows a moment later; adopt that as the baseline.
-      // (Known risk: a genuine local edit inside this ~600 ms window is not shared. Drift check TODO.)
+    if (performance.now() < this.quietUntil && this.sheetInputAt < this.batchStart) {
+      // Construct finishes rendering pasted rows a moment later; adopt that as the baseline. A change
+      // after the user's own input in the sheet is theirs, and is shared (D62; before, any local edit
+      // in this window was dropped until drift repair).
       st.tree = parseContainer(st.root);
       st.dirty = false;
       return;
@@ -219,19 +243,6 @@ export class EventSheetSync {
       first = false;
     });
   }
-  /** After pasting a collaborator's rows: Construct selects pasted rows a few ms after the paste
-   *  (measured r506.4), so put the user's selection back after a frame, and again if it changed. */
-  private async settleSelection(sheet: string, saved: { paths: Path[]; els: (Element | null)[] }) {
-    await nextFrame();
-    await sleep(30);
-    this.restoreSelection(sheet, saved);
-    const root = this.sheetRoot(sheet)?.root;
-    const now = () => [...(root?.querySelectorAll("[selected]") ?? [])];
-    const want = now();
-    await sleep(200);
-    const got = now();
-    if (got.length !== want.length || got.some((e, i) => e !== want[i])) this.restoreSelection(sheet, saved);
-  }
   /** Deselect every row: a press on the sheet body itself, below the rows (any spot works, verified).
    *  `always`: press even with nothing selected, to make the sheet Construct's active window. */
   private clearSelection(body: Element, root: Element, always = false) {
@@ -266,9 +277,17 @@ export class EventSheetSync {
     if (!q?.length || !r) return;
     this.flushing = true;
     this.applying = true;
-    const saved = this.saveSelection(sheet);
+    // The user's own selection. If the last batch's selection check is still pending, Construct may
+    // be showing pasted rows as selected: keep what was saved before that batch.
+    const pending = this.settling?.sheet === sheet ? this.settling.saved : null;
+    this.settling = null;
+    const saved = pending ?? this.saveSelection(sheet);
     const color = sid ? this.client.members.get(sid)?.user.color : undefined;
     const flashed: Path[] = [];
+    const started = (this.batchStart = performance.now());
+    // The sheet as our pastes left it, read before the waits below: an edit the user makes during
+    // them must not become part of the baseline (it would never be shared; D62, live test).
+    let ours: RowNode[] | null = null;
     try {
       while (q.length) {
         const op = q.shift()!;
@@ -278,24 +297,48 @@ export class EventSheetSync {
           log("apply failed", op);
         } else if (op.k !== "ev.delete" && op.k !== "ev.sheetReplace") flashed.push(op.path);
       }
+      ours = parseContainer(r.root);
     } finally {
-      await this.settleSelection(sheet, saved);
+      // Construct selects pasted rows a few ms after the paste (measured r506.4): put the user's
+      // selection back after that.
+      await nextFrame();
+      await sleep(30);
+      this.restoreSelection(sheet, saved);
       const st = this.sheets.get(sheet);
       if (st) {
-        st.tree = parseContainer(st.root);
+        st.tree = ours ?? parseContainer(st.root);
         st.dirty = false;
       }
-      // let the debounced observer fire and be ignored
-      await sleep(250);
-      this.quietUntil = performance.now() + 600;
+      // D62: no more fixed 250 ms pause here (the next batch waited for it). Rows Construct still
+      // re-renders are adopted as the baseline by onMutation's quiet window, unless the user acted.
+      this.quietUntil = performance.now() + 500;
       this.applying = false;
       this.flushing = false;
       this.ui.banner(`q:${sheet}`, null);
     }
+    // The user worked in the sheet while this batch was applied: share what they did now.
+    if (this.sheetInputAt > started) this.onMutation(sheet);
     if (color) for (const p of flashed) this.flash(sheet, p, color);
-    // Changes that arrived while this batch finished: apply them now, not at the next sheet scan
-    // (up to 700 ms later).
-    if (this.queue.get(sheet)?.length) quiet(this.flushQueue(sheet, sid));
+    // Changes that arrived while this batch was applied: apply them now.
+    if (this.queue.get(sheet)?.length) return void quiet(this.flushQueue(sheet, sid));
+    quiet(this.recheckSelection(sheet, saved));
+  }
+
+  /** Construct sometimes reselects pasted rows a little later: check once more, in the background,
+   *  unless another batch started or the user did something in the sheet meanwhile. */
+  private async recheckSelection(sheet: string, saved: { paths: Path[]; els: (Element | null)[] }) {
+    const token = ++this.settleToken;
+    this.settling = { sheet, saved, token };
+    const root = this.sheetRoot(sheet)?.root;
+    const now = () => [...(root?.querySelectorAll("[selected]") ?? [])];
+    const want = now();
+    const since = performance.now();
+    await sleep(200);
+    if (this.settling?.token !== token) return;
+    this.settling = null;
+    if (this.flushing || this.capturing || this.sheetInputAt > since) return;
+    const got = now();
+    if (got.length !== want.length || got.some((e, i) => e !== want[i])) this.restoreSelection(sheet, saved);
   }
 
   private async applyOp(body: Element, root: Element, op: EventOp): Promise<boolean> {
@@ -511,18 +554,29 @@ export class EventSheetSync {
         this.selectionDirty();
       }
     };
-    document.addEventListener("pointerup", () => setTimeout(() => this.updateSelectionPresence(), 60), true);
-    document.addEventListener("keyup", () => setTimeout(() => this.updateSelectionPresence(), 60), true);
+    // D62: on the frame after the press / release / key (was 60 ms later), so others see the
+    // selection change as it happens.
+    let selSoon = false;
+    const soon = () => {
+      if (selSoon) return;
+      selSoon = true;
+      requestAnimationFrame(() => {
+        selSoon = false;
+        this.updateSelectionPresence();
+      });
+    };
+    for (const t of ["pointerdown", "pointerup", "keydown", "keyup"]) document.addEventListener(t, soon, true);
   }
-  private selectionDirty = debounce(() => this.updateSelectionPresence(), 200);
+  private selectionDirty = throttle(() => this.updateSelectionPresence(), 50);
 
   // ------------------------------------------------------------------ presence: typing
   private installDialogWatch() {
-    const update = throttle(() => this.readDialogs(), 150);
+    const update = throttle(() => this.readDialogs(), 40); // D62: was 150 ms
     new MutationObserver(update).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
-    document.addEventListener("input", (e) => {
-      if ((e.target as Element).closest?.(SEL.dlgParams)) update();
-    }, true);
+    for (const t of ["input", "keyup", "change"])
+      document.addEventListener(t, (e) => {
+        if ((e.target as Element).closest?.(SEL.dlgParams)) update();
+      }, true);
     // inline editing (e.g. a comment's text) shows up as focus moving into the sheet
     document.addEventListener("focusin", update, true);
     document.addEventListener("focusout", () => setTimeout(update, 0), true);

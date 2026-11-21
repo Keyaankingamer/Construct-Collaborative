@@ -17,6 +17,8 @@ export interface UIHooks {
   /** Active event sheet name, if any (enables "Resync this sheet"). */
   activeSheet?: () => string | null;
   onResyncSheet?: (sheet: string) => void;
+  /** "Sync entire project": host shares a fresh copy everyone opens; others ask the host (D64). */
+  onSyncProject?: () => void;
   addon?: () => "missing" | "installed" | "in-project";
   onInstallAddon?: () => void;
 }
@@ -205,6 +207,7 @@ export class UI {
       leave.onclick = () => this.hooks.onLeave();
       btns.append(leave);
       p.append(btns);
+      if (this.hooks.onSyncProject) p.append(this.syncProjectLink(!!r?.hosting));
       this.renderAddon(p);
       return;
     }
@@ -224,6 +227,34 @@ export class UI {
     p.append(btns);
     p.append(h("div", { className: "cc-hint" }, "Hosting and joining happen in the Construct Collab window. Everyone must be signed in to Construct with the same tier (free/paid)."));
     this.renderAddon(p);
+  }
+
+  /** Out of the way on purpose: a small link that asks before doing anything. */
+  private syncProjectLink(hosting: boolean): HTMLElement {
+    const box = h("div", { className: "cc-sync" });
+    const link = h("button", { className: "cc-textlink" }, "Sync entire project…");
+    link.title = "Use when copies look different and resyncing a sheet doesn't fix it";
+    link.onclick = () => {
+      const go = h("button", { className: "cc-btn primary" }, hosting ? "Send to everyone" : "Ask the host");
+      const no = h("button", { className: "cc-btn" }, "Cancel");
+      go.onclick = () => {
+        this.hooks.onSyncProject!();
+        box.replaceChildren(h("div", { className: "cc-hint" }, hosting ? "Sending your project to everyone…" : "Asked the host. The project reopens here when it arrives."));
+      };
+      no.onclick = () => box.replaceChildren(link);
+      box.replaceChildren(
+        h(
+          "div",
+          { className: "cc-hint" },
+          hosting
+            ? "Sends your whole project to everyone. Their editors close it and open your copy (about as long as when they joined)."
+            : "Asks the host for their whole project. Your editor closes this project and opens the host's copy (about as long as when you joined).",
+        ),
+        h("div", { className: "cc-btns" }, go, no),
+      );
+    };
+    box.append(link);
+    return box;
   }
 
   private renderAddon(p: HTMLElement) {

@@ -488,3 +488,9 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **Construct keeps deleted instances in the internal layer array** (`window.Pv`, from a deleted object type). The same one can appear twice, and its UID can be reused by a new instance. Compare `SDK.IObjectInstance.mji(project.GetInstanceByUID(uid))` with the array entry.
 - ✅ **Layout view events:** `layoutviewinstancesmoved / resized / rotated` (layoutView.js) are dispatched through `app.ewt` at the end of a gesture (pointer up). `objectinstanceaddchild / removechild / removefromparent` exist for the scene graph. Not used: reading the selected instances every frame is sooner.
 - ✅ **Timing (same machine):** an op takes ~6 ms from the sender's `submit` to the receiver's handler; a synthetic CDP mouse drag delivers a move every ~32 ms.
+
+## Owner round 10 findings (2026-11-21, r506.4, two app copies)
+- ✅ **Image editor (S9):** one dialog, `dialog#animationsEditorDialog`, for every kind. Caption (`ui-dialog-caption`): "Animations Editor: <type>" (Sprite), "Image Editor: <type>" (9-patch), "Tiled Background Editor: <type>". Work areas are `ui-animation-editor-panel` (tools, main, frames, animations, properties) and `ui-palette`. Escape closes it. Double-clicking an object type in the Project Bar opens it.
+- ✅ **Closing a project opened from a .c3p** can ask "The project '<name>' has unsaved changes" in `dialog#confirmMultipleDialog` with [Save & close] [Don't save] [Cancel] (the buttons appeared twice in the DOM).
+- ✅ `IObjectType.CreateWorldInstance` for a new SDK-made Sprite gives a 0×0 instance (its default image loads later); `SetSize` fixes it.
+- 🧪 **Event sheet paste timing:** pasted rows seem complete in the DOM when the paste returns (reading the tree straight after the last paste as the baseline gave matching sheets and no extra changes in the live tests); not checked row by row.

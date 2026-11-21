@@ -100,6 +100,11 @@ export class Hub {
       }
       const t = (raw as { t?: unknown })?.t;
       if (t === "project.share") return this.onShare(e.id, raw as { info?: Partial<ProjectInfo> });
+      if (t === "project.sync") {
+        // "Sync entire project" (D64): everyone's editor hears it; only the host's acts on it.
+        const by = String((raw as { by?: unknown }).by ?? "A collaborator").slice(0, 40);
+        return this.send([...this.conns], { t: "project.syncRequest", by, from: e.id });
+      }
       const msg = parseClientMsg(raw);
       if (!msg) return this.send([e.id], { t: "notice", level: "warn", text: "Malformed message ignored" });
       this.dispatch(room.handle(e.id, msg, Date.now()));
@@ -117,7 +122,9 @@ export class Hub {
     if (!this.room || !this.local.has(id)) return; // only the hosting computer shares projects
     if (!i || typeof i.name !== "string" || typeof i.hash !== "string" || !/^[0-9a-f]{64}$/.test(i.hash) || typeof i.size !== "number") return;
     this.project = { name: i.name.slice(0, 120), size: i.size, hash: i.hash, by: String(i.by ?? "The host").slice(0, 40), seq: this.room.currentHead, at: Date.now() };
-    this.send([...this.conns], { t: "project", info: this.project });
+    // A full project sync goes out marked as one; late joiners get the plain info.
+    const sync = i.sync === "all" || (typeof i.sync === "string" && this.conns.has(i.sync)) ? i.sync : undefined;
+    this.send([...this.conns], { t: "project", info: sync ? { ...this.project, sync } : this.project });
     this.onChange();
   }
 

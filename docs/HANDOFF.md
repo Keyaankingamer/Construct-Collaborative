@@ -35,7 +35,7 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | **Desktop app (D20)** | ✅ **Built and live-verified on Windows** (+ D21 sync-before-preview via F5 and the toolbar button, D22 live box selections, both verified with two copies) (two copies side by side, 2026-11-18): home window, hosting (Rust socket server + `RoomCore` in the home window), joining, presence, **live event sync and drift repair**, room persistence, addon auto-install + restart + auto-rejoin, crash guard (D19), Construct Preview popups, downloads. Release installer: `npm run app:build` (NSIS, **1.5 MB**; app exe 4.7 MB). **Not yet verified:** the **macOS** build (CI job written; WKWebView behaviour unknown), signed-in accounts, two different PCs |
 | In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
 | Addon bridge | Install/restart and SDK access with the object in a project were verified during previous two-copy layout testing. Built-in property sync is verified. Image APIs, macOS and clean-machine bundling remain unverified. |
-| Image locks | 🟨 Written (+ "Notify me when free", late-join replay); animations-editor detection selectors are **guesses** (S9) |
+| Image locks | ✅ Verified live (S9, owner round 10): every image editor kind locks, instant detection, input held until the lock is confirmed, image round trip on close |
 | Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). New objects reach a layout with **no objects yet** once it's open (D39, verified live 2026-11-19, 0.3.5). **0.3.7:** layers add/delete/rename/reorder (D46) and exact selection boxes for perspective, field of view and parallax (D43), verified live |
 | Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ✅ **Tilemap painting (0.3.4, D37):** draw, erase, undo and simultaneous painting on different cells, both directions, verified live 2026-11-19. **0.3.7:** tilemap strokes sent ~0.5 s after they end. Project / layout / layer settings (D44), project files (D45), and behavior/effect renames and order (D47) sync live, all verified with two copies |
 | Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
@@ -44,6 +44,17 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**Owner round 10 (2026-11-21, 0.3.13): event sheets and the rest as fast as layouts, one person per object's images, "Sync entire project".** Measured with two copies, from Alice's change to the row appearing in Bob's sheet:
+
+| Change | 0.3.12 | 0.3.13 |
+|---|---|---|
+| New event row | 57 ms | 38–48 ms |
+| Three changes 120 ms apart | 2nd and 3rd waited ~0.5 s behind the first | 32–37 ms each |
+| An edit right after a collaborator's change | not shared (drift repair ~5 s later) | 32–43 ms |
+| Event selection | 60 ms + | 32–39 ms |
+
+Image locks (S9) are now verified: Sprite ("Animations Editor"), 9-patch ("Image Editor") and Tiled Background ("Tiled Background Editor") all lock; a second person's editor closes before it draws a frame; both opening at once: one wins, the other's closes in ~45 ms with input held back meanwhile. **Sync entire project…** (small link at the bottom of the Collab panel): the host sends a fresh copy everyone reopens; anyone else asks the host for one that only they reopen (2.5 s on a small project). Layout numbers unchanged (nudge 16 ms, selection 25 ms, opacity 28 ms, 59 drag updates for 60 moves). D62–D64.
 
 **Owner round 9 (2026-11-21, 0.3.12): speed.** Layout changes now go out when the user acts, not at the next poll (D60). Measured with two copies, from Alice's input to Bob receiving it:
 
@@ -212,6 +223,9 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D59 | **Edits with several objects selected sync to all of them.** The Properties bar edits every selected instance at once. A row change is now sent for each one (the layout view's selection, D52), and plugin-property changes are compared per selected instance. Before, only the one the Properties bar named was changed for others | Live test | — |
 | D60 | **Instant, input-driven sync.** Layout: a trusted press, release, key, wheel or value change asks for a full scan on the next frame. While a press or held key lasts, only the selected instances are read every frame and their changes sent at once (`fastScan`, `InstanceTracker.scanSome`). Background full scans every 250 ms while busy, 500 ms otherwise (were 60 / 250 / 1000 ms for everything). Typing in text boxes doesn't trigger scans (its "change" does). Selection presence covers every selected instance. The room's log merges an object's successive moves into one entry (`RoomCore.coalesce`), so frame-rate drags don't push older history out. Cursors and box selections use Construct's own mapping synchronously (no frame wait for its status bar), throttled to 25 ms; presence is sent at once if none went in the last 25 ms (was always 50 ms late). Cursor smoothing time constant 30 ms. Other timers: event sheet edits 40 ms after the rows settle (was 120), and a changes batch arriving during an apply is applied right after (was the next 700 ms sheet scan); settings queue 150 ms; object types checked every 400 ms; host project check 1 s; scripts after 0.4 s idle, checked every 200 ms; project file list every 0.8 s with contents in turns. The invisible Instances Bar opens ahead of time once the user pauses, so the first settings replay doesn't wait for it. Project files no longer reset on "live" re-announcements | Owner: "as instant and fast as possible… if this requires reworks so be it" | Construct's internal change events (they fire at the end of gestures, no faster than this) |
 | D61 | **Safety for live types and Z order.** `CreateObjectType` makes a type findable by name before its default image has loaded. An instance made in that window crashes the editor ("object type has no animations" / "animation frame has no content"; this happened when a new Sprite's first instance arrived before its type). Types being created are now tracked (`typeCreating` / `typeReady` in sdk.ts), and instance creates and images wait for them. Z order skips instances Construct keeps in a layer after they're deleted (for undo): sometimes listed twice, and their UID can be reused by a new instance, so the instance itself is compared | Live test (crash reproduced and fixed) | — |
+| D62 | **Event sheets and the rest, instant.** After applying collaborators' rows the sheet no longer pauses 250 ms + a 600 ms quiet window: the sheet as our pastes left it is read before any wait, and becomes the baseline; Construct's late re-render is adopted for 500 ms unless the user worked in the sheet since the batch began, in which case it's diffed and shared (before, an edit in that window was silently absorbed until drift repair). The next batch starts at once (the 200 ms selection re-check runs in the background and keeps the user's saved selection). Capture debounce 20 ms (was 40). Selection presence on the next frame after press / release / key; typing presence throttle 40 ms (was 150); sheets tracked on the frame after input. Elsewhere: open-tab presence on the frame after input, the Properties lock taken on the frame after the user touches the bar, structure check 1 s (was 2), host project check 0.5 s (was 1) | Owner: "now do the same for event sheets and everything else" | Shorter fixed pauses (Construct's paste re-render needs a baseline rule anyway) |
+| D63 | **One person per object's images, enforced at once.** The image editor is detected the moment a dialog opens (observers on `open` and body children, not a 300 ms poll). Its caption is any "… Editor: <type>" ("Animations Editor", "Image Editor", "Tiled Background Editor"); before, only Sprites matched, so 9-patch / Tiled Background had no lock. Until the server confirms our `img:` lock, trusted input in the editor's work areas is blocked (Escape and the title bar still work). Bumped after opening at the same moment: presence cleared | Owner: "make sure 2 people can't be editing the sprites of the same object at once" | — |
+| D64 | **Sync entire project.** A small link at the bottom of the Collab panel, with a confirm. Host: shares a fresh capture marked `sync: "all"`, which every guest opens right away. Guest: sends `project.sync`; the hub relays `project.syncRequest`; the host's editor shares a copy marked with the asker's session, which only they open (others get the usual update card). The hub strips `sync` from the stored info (late joiners). During a sync, Construct's "unsaved changes" prompt on closing the old copy is answered Don't save (everything in it is already the room's); a sync arriving mid-open runs after it | Owner: "add a button to sync the entire project, out of the way but existant" | Re-sending every sheet / layout as ops (only covers what's open; a reopen is exact) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -255,7 +269,7 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] **S6** (option A ✅ verified live) Layout↔screen transform: option A (status bar + mouse) vs option B (CollabAnchor world plugin `Draw` → `ILayoutView`).
 - [ ] **S7** Programmatic instance select and delete in the layout view; layout clipboard JSON; synthetic paste into the layout.
 - [ ] **S8** Programmatic add/rename/delete of layout, event sheet and object type via the project-bar context menus.
-- [ ] **S9** Detect the animations/image editor opening and closing + object type name; programmatically close it.
+- [x] **S9** Detect the animations/image editor opening and closing + object type name; programmatically close it. Verified r506.4 (owner round 10): `dialog#animationsEditorDialog`, caption "… Editor: <type>"; Escape closes it.
 - [ ] **S10** Do SDK setters (`SetXY` …) redraw immediately and/or create undo entries? `CreateWorldInstance` signature.
 - [ ] **S11** Intercept saves via a File System Access API wrapper to capture `.c3p` / folder JSON.
 - [ ] **S12** Open a `.c3p` programmatically (synthetic drop) for one-click join.
@@ -277,7 +291,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 7 (0.3.10): exact selection boxes (D53), selections kept after replays (D54), tilemaps sent during the stroke (D51), event paste needing the sheet active, room tier (D55). Verified live 2026-11-19.
 - [x] Owner round 8 (0.3.11): object types / families / containers live (D56), full transform (D57), Z order (D58), multi-selection edits (D59). Verified live 2026-11-19.
 - [x] Owner round 9 (0.3.12): instant input-driven layout sync, per-frame drags, room log merging, faster timers (D60); type-creation crash and Z order fixes (D61). Verified live 2026-11-21.
-- [ ] Owner retest of 0.3.12 (round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Owner round 10 (0.3.13): event sheets without the post-apply pause, edits during an apply shared (D62); image locks verified and instant (D63); "Sync entire project" (D64). Verified live 2026-11-21.
+- [ ] Owner retest of 0.3.13 (round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
@@ -356,7 +371,7 @@ The app is built and verified on one Windows PC with two copies. These need real
 
 ### Phase 5: Images
 - [x] Lock lease `img:<type>`, kick-out + toast, project-bar lock badge, presence (written).
-- [ ] Detection selectors (S9): **guessed**, must be verified.
+- [x] Detection selectors (S9): verified r506.4 (owner round 10).
 - [x] Serialise/apply animations, frames, origins, image points, collision polys via SDK (written, ⬜ verified).
 - [x] "Notify me when free": the lock kick-out is now a banner with a **Notify me when free** button; when the `img:<type>` lock clears, the banner goes and a 🔓 toast appears (written, ⬜ verify with S9).
 
@@ -395,6 +410,28 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-21 · Owner round 10 (Claude Opus 5.5), v0.3.13
+- **Owner:** the round 9 speed-up for event sheets and everything else; two people must not edit the same object's images at once; a tucked-away "sync the entire project" button.
+- **Built:** D62 (event sheets: no post-apply pause, edits during an apply shared, faster presence; other timers), D63 (image locks verified and instant), D64 (Sync entire project).
+- **Found and fixed live:**
+  - an edit made within ~50 ms after a collaborator's rows landed was absorbed into the baseline, so it reached others only through drift repair ~5 s later;
+  - 9-patch and Tiled Background image editors had no lock (caption didn't match);
+  - a bumped user kept saying they were editing the images;
+  - a full sync waited on Construct's "unsaved changes" prompt.
+- **Measured:**
+  - event row 38–48 ms;
+  - three changes 120 ms apart: 32–37 ms each;
+  - an edit 28–31 ms after a remote change: 32–43 ms;
+  - event selection 32–39 ms;
+  - image editor locked before a frame drew;
+  - simultaneous open: loser closed in 45 ms;
+  - full sync 2.5 s both ways;
+  - layout unchanged (nudge 16, selection 25, opacity 28 ms).
+- **Not proven:** the full sync repairing a real mismatch. My drift setup (layout sync paused on Bob) synced once resumed, so the test shows the reopen, not a repair.
+- **Test harness note:** `e2e-layout-scene.sh` didn't create its Text object this round (Construct Collab object yes). Scratch scripts used a Sprite made through the SDK and sized by hand (SDK-made sprites start 0×0).
+- 143 tests, lint and typecheck pass.
+- **Next:** owner retest.
 
 ### 2026-11-21 · Owner round 9 (Claude Opus 5.5), v0.3.12: speed
 - **Owner:** make everything that syncs as instant as possible, with reworks if needed.
@@ -712,7 +749,7 @@ Append one entry per work session (newest first). Keep it short: what changed, w
   - `ui/` (theme sampler, styles, collaborator strip + panel, toasts, banners, project-bar/tab dots)
   - `features/eventTree.ts` (DOM → tree, LCS tree diff), `features/eventsheet.ts` (capture via synthetic copy, apply via select+paste/cut/delete recipes, selection/cursor/typing presence, overlays)
   - `features/layout.ts` (status-bar layout↔screen mapping, cursors, selection quads, SDK transform sync)
-  - `features/images.ts` (image locks + SDK animation serialise/apply; **editor-detection selectors unverified, S9**)
+  - `features/images.ts` (image locks + SDK animation serialise/apply; editor detection verified, S9)
   - `sdk.ts`, `index.ts` (boot, follow mode, idle, doc presence)
 - ✅ Extension shell: `extension/src/content.ts` (ISOLATED bridge), `sw.ts` (WebSocket per tab, 20 s ping), `popup.ts` + `static/popup.html`, `static/manifest.json` (MV3, MAIN-world content script). Offscreen document dropped: the SW holds the socket (Chrome ≥116).
 - ✅ Addon `addon/` (plain JS, SDK v2): single-global `ConstructCollab_Bridge`. Publishes `globalThis.__constructCollabSDK = { project }`. No DOM access.

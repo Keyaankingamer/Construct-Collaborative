@@ -82,7 +82,9 @@ export class ProjectShare {
   private openedHash: string | null = null;
   private manualFor: string | null = null; // hash the user chose to open manually
   private card: HTMLElement | null = null;
-  private download: { info: ProjectInfo; started: number; cancelled: boolean; gotFirst: boolean } | null = null;
+  private download: { info: ProjectInfo; started: number; cancelled: boolean; gotFirst: boolean; sync?: boolean } | null = null;
+  /** A full project sync that arrived while another copy was still opening (D64). */
+  private pendingSync: ProjectInfo | null = null;
   private opening = false;
   /** Projects a guest may have open: what was open when they joined, and every room project. */
   private allowed = new Set<string>();
@@ -100,6 +102,11 @@ export class ProjectShare {
     private propsReplay: PropsReplay,
   ) {
     client.on("project", (info) => this.onProject(info));
+    client.on("project.syncRequest", (by, from) => {
+      if (!this.hosting()) return;
+      this.ui.toast(`${by} asked for a full project sync: sending them your whole project.`, undefined, 6000);
+      this.fullSync(from);
+    });
     client.on("project.missing", () => {
       if (this.download) this.fail("The host's project changed while you were downloading it. The new version will be offered in a moment.");
     });
@@ -110,10 +117,8 @@ export class ProjectShare {
     });
     transport.onprogress = (received, total) => this.onProgress(received, total);
     transport.onproject = (hash) => quiet(this.onDownloaded(hash));
-    every(1000, () => {
-      this.hostCheck();
-      this.clientCheck();
-    });
+    every(500, () => this.hostCheck()); // D62: was 1 s (a change is shared after two equal checks)
+    every(1000, () => this.clientCheck());
     this.installGuards();
   }
 
@@ -133,7 +138,32 @@ export class ProjectShare {
     quiet(this.share(id));
   }
 
-  private async share(id: string) {
+  // ------------------------------------------------------------------ full project sync (D64)
+  private forced: string | null = null;
+  /** "Sync entire project" in the Collab panel. Host: share a fresh copy that everyone opens now.
+   *  Others: ask the host for one (only the asker opens it right away; others get the update card). */
+  requestFullSync() {
+    if (!this.client.live) return;
+    if (this.hosting()) return this.fullSync("all");
+    this.client.send({ t: "project.sync", by: this.client.settings.name });
+    this.ui.toast("Asked the host for a fresh copy of the whole project. It opens here when it arrives.", undefined, 7000);
+  }
+  private fullSync(target: string) {
+    // a share already running: do another one right after it (it may predate the request)
+    this.forced = this.forced && this.forced !== target ? "all" : target;
+    if (!this.sharing) quiet(this.runForced());
+  }
+  private async runForced() {
+    while (this.forced && !this.sharing) {
+      const id = projectIdentity();
+      if (!id) return void (this.forced = null);
+      const target = this.forced;
+      this.forced = null;
+      await this.share(id, target);
+    }
+  }
+
+  private async share(id: string, sync?: string) {
     this.sharing = true;
     const name = getProjectName() ?? "Project";
     this.ui.banner("share", `Sharing "${name}" with your collaborators…`, "#0090FF");
@@ -150,7 +180,7 @@ export class ProjectShare {
       const bytes = new Uint8Array(buf);
       const n = Math.max(1, Math.ceil(bytes.length / UPLOAD_CHUNK));
       for (let i = 0; i < n; i++) await app().projectPut(hash, i, i === n - 1, toBase64(bytes.subarray(i * UPLOAD_CHUNK, (i + 1) * UPLOAD_CHUNK)));
-      this.client.send({ t: "project.share", info: { name, size: bytes.length, hash, by: this.client.settings.name } });
+      this.client.send({ t: "project.share", info: { name, size: bytes.length, hash, by: this.client.settings.name, ...(sync ? { sync } : {}) } });
       this.sharedIdentity = id;
       this.sharedHash = hash;
       this.openedHash = hash;
@@ -162,6 +192,7 @@ export class ProjectShare {
     } finally {
       this.ui.banner("share", null);
       this.sharing = false;
+      if (this.forced) quiet(this.runForced());
     }
   }
 
@@ -193,6 +224,14 @@ export class ProjectShare {
   private onProject(info: ProjectInfo | null) {
     if (this.hosting()) return;
     if (!info) return this.closeCard();
+    // A full project sync for everyone, or one this client asked for: open it now (D64).
+    if (info.sync && (info.sync === "all" || info.sync === this.client.sessionId)) {
+      if (this.download?.info.hash === info.hash) return;
+      if (this.opening) return void (this.pendingSync = info); // after the copy being opened now
+      if (this.download) this.download.cancelled = true;
+      this.ui.toast(`Full project sync: opening ${info.by}'s current copy of "${info.name}"…`, "#0090FF", 6000);
+      return this.startDownload(info, true);
+    }
     if (info.hash === this.openedHash || info.hash === this.manualFor || this.download?.info.hash === info.hash) return;
     this.showOffer(info);
   }
@@ -226,8 +265,8 @@ export class ProjectShare {
     this.showCard(update ? `${info.by} updated "${info.name}"` : `${info.by} opened "${info.name}"`, body, [dl, manual]);
   }
 
-  private startDownload(info: ProjectInfo) {
-    this.download = { info, started: performance.now(), cancelled: false, gotFirst: false };
+  private startDownload(info: ProjectInfo, sync = false) {
+    this.download = { info, started: performance.now(), cancelled: false, gotFirst: false, sync };
     this.renderProgress(0, info.size);
     this.client.send({ t: "project.get", hash: info.hash });
     const d = this.download;
@@ -277,11 +316,11 @@ export class ProjectShare {
     const file = new File(parts, `${d.info.name}.c3p`, { type: "application/zip" });
     if (file.size !== d.info.size) return this.fail("The download was incomplete. Try again.");
     quiet(this.layout.geometry.loadC3p(file)); // drawing settings for exact overlay boxes (D43)
-    await this.openFile(file, d.info);
+    await this.openFile(file, d.info, !!d.sync);
   }
 
   /** Open a .c3p the way a user would: drop it on the editor; close the previous project if asked. */
-  private async openFile(file: File, info: ProjectInfo) {
+  private async openFile(file: File, info: ProjectInfo, sync = false) {
     this.opening = true;
     try {
       this.events.flushLocal();
@@ -292,11 +331,18 @@ export class ProjectShare {
       this.layout.resetProject(); // drop creates still waiting for a layout of the old project
       await sleep(300);
       // Close what's open first (the user agreed in our prompt), so the download is the only
-      // project. Construct closes without asking (verified r506.4); if it does ask, the user answers.
+      // project. Construct usually closes without asking; when it asks about unsaved changes the
+      // user answers, except in a full project sync (D64): everything in this copy is already the
+      // room's, so it's closed without saving (owner round 10: the sync waited on that prompt).
       for (let tries = 0; getProjectFiles().length && tries < 6; tries++) {
         const before = getProjectFiles().length;
         if (!(await clickMenuPath(["Project", "Close project"]))) break;
-        for (let i = 0; i < 1200 && getProjectFiles().length >= before; i++) await sleep(100);
+        for (let i = 0; i < 1200 && getProjectFiles().length >= before; i++) {
+          const ask = sync ? document.querySelector(SEL.unsavedChangesDialog) : null;
+          const dont = ask && [...ask.querySelectorAll("button")].find((b) => /^don.t save$/i.test(b.textContent?.trim() ?? ""));
+          if (dont) (dont as HTMLElement).click();
+          await sleep(100);
+        }
       }
       const drop = () => {
         const dt = new DataTransfer();
@@ -348,6 +394,9 @@ export class ProjectShare {
       this.layout.suspended = false;
       this.opening = false;
       this.propsReplay.resume();
+      const next = this.pendingSync;
+      this.pendingSync = null;
+      if (next && next.hash !== this.openedHash) this.onProject(next);
     }
   }
 

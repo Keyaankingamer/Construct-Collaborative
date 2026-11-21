@@ -22,6 +22,8 @@ export type Status = "offline" | "connecting" | "live" | "rejected" | "error";
 type Events = {
   project: [ProjectInfo | null];
   "project.missing": [string | null];
+  /** someone asked for a full project sync (by, from session) */
+  "project.syncRequest": [string, string];
   status: [Status, string?];
   members: [];
   presence: [string, Presence];
@@ -274,8 +276,11 @@ export class CollabClient {
         this.emit("resync", m.reason);
         break;
       case "project":
-        this.project = m.info;
+        this.project = m.info && { ...m.info, sync: undefined };
         this.emit("project", m.info);
+        break;
+      case "project.syncRequest":
+        this.emit("project.syncRequest", m.by, m.from);
         break;
       case "project.missing":
         this.emit("project.missing", m.hash);

@@ -101,7 +101,7 @@ export class StructureWatch {
       for (const sid of this.hostNotices) this.ui.banner(`struct:${sid}`, null);
       this.hostNotices.clear();
     });
-    every(2000, () => this.scan());
+    every(1000, () => this.scan()); // D62: was 2 s (a change counts after two equal scans)
   }
   private hostNotices = new Set<string>();
 

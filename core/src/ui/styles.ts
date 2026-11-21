@@ -46,6 +46,9 @@ export const CSS = /* css */ `
 .cc-swatch { width: 16px; height: 16px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
 .cc-swatch[aria-checked="true"] { border-color: var(--cc-fg); }
 .cc-hint { padding: 2px 12px; color: var(--cc-fg-muted); font-size: 11px; }
+.cc-sync { padding: 6px 0 2px; }
+.cc-textlink { background: none; border: 0; padding: 0 12px; color: var(--cc-fg-muted); font: inherit; font-size: 11px; text-decoration: underline; cursor: pointer; }
+.cc-textlink:hover { color: var(--cc-fg); }
 
 /* ---------- toasts ---------- */
 .cc-toasts { position: fixed; top: 44px; right: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }

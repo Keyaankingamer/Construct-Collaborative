@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.3.12";
+export const CORE_VERSION = "0.3.13";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -273,7 +273,9 @@ export type ClientMsg =
   | { t: "blob.get"; hash: string }
   | { t: "ping"; ts: number }
   /** App host only (handled by the app's hub, not RoomCore): the host opened/shared a project. */
-  | { t: "project.share"; info: { name: string; size: number; hash: string; by: string } }
+  | { t: "project.share"; info: { name: string; size: number; hash: string; by: string; sync?: string } }
+  /** App host only: ask the host to share a fresh copy of the whole project (D64, "Sync entire project"). */
+  | { t: "project.sync"; by: string }
   /** Handled by the host app's socket server: stream the shared project file (binary frames). */
   | { t: "project.get"; hash: string };
 
@@ -288,6 +290,9 @@ export interface ProjectInfo {
   /** room head when it was captured: changes after this are replayed to whoever opens it */
   seq: number;
   at: number;
+  /** A full project sync (D64): "all" = everyone opens this copy right away (the host asked), or the
+   *  session that asked for it. Only on the announcement itself, never on the stored info. */
+  sync?: string;
 }
 
 // ---------- server → client ----------
@@ -326,7 +331,9 @@ export type ServerMsg =
   | { t: "notice"; level: "info" | "warn" | "error"; text: string }
   | { t: "pong"; ts: number }
   | { t: "project"; info: ProjectInfo | null }
-  | { t: "project.missing"; hash: string | null };
+  | { t: "project.missing"; hash: string | null }
+  /** Someone asked for a full project sync: the host's editor shares a fresh copy (D64). */
+  | { t: "project.syncRequest"; by: string; from: string };
 
 export function isEventOp(op: Op): op is EventOp {
   return op.k.startsWith("ev.");

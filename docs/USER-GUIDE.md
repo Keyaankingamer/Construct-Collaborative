@@ -45,6 +45,11 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.3.13:**
+- Event sheet edits reach everyone in about 40 ms, even several in a row.
+- Only one person at a time can edit an object's images (sprites, 9-patches, tiled backgrounds…). If someone else is in it, your editor closes and you can ask to be told when it's free.
+- If copies ever look different, open the Collab panel (the Live button) and click **Sync entire project…** at the bottom. As the host, it sends your project to everyone. Otherwise, it asks the host for a fresh copy that reopens in your editor.
+
 **0.3.12:** moving, nudging, selecting and editing objects reaches everyone almost instantly (about 10–30 ms on a fast network; drags follow the mouse).
 
 **0.3.11:**

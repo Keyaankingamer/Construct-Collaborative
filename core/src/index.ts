@@ -132,6 +132,7 @@ async function main() {
   });
 
   let following: string | null = null;
+  let projectShare: ProjectShare | null = null;
   const ui = new UI(client, {
     onLeave: () => (appMode ? quiet(app().leaveRoom()) : client.disconnect()),
     onOpenHome: appMode ? () => quiet(app().showHome()) : undefined,
@@ -148,6 +149,7 @@ async function main() {
       return d?.kind === "eventsheet" ? d.name : null;
     },
     onResyncSheet: (sheet) => quiet(events.sendSheetReplace(sheet)),
+    onSyncProject: transport instanceof AppTransport ? () => projectShare?.requestFullSync() : undefined,
     addon: () => addonState(),
     onInstallAddon: () => quiet(installAddon()),
   });
@@ -273,11 +275,11 @@ async function main() {
   new PropsLock(client, ui);
   const propsReplay = new PropsReplay(client, ui, layout);
   new PreviewSync(client, ui, events, layout, propsReplay);
-  if (transport instanceof AppTransport) new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout, () => quiet(installAddon()), propsReplay);
+  if (transport instanceof AppTransport) projectShare = new ProjectShare(client, ui, transport, () => !!room?.hosting, events, layout, () => quiet(installAddon()), propsReplay);
 
   // ---- document presence (active doc + open tabs) ----
   let lastDocKey = "";
-  every(400, () => {
+  const docPresence = () => {
     const doc = getActiveDoc();
     const open = getDocTabs().map(({ kind, name }) => ({ kind, name }));
     const key = JSON.stringify([doc, open]);
@@ -285,7 +287,19 @@ async function main() {
       lastDocKey = key;
       client.setPresence({ doc: doc ?? null, openDocs: open });
     }
-  });
+  };
+  every(400, docPresence);
+  // D62: switching tabs shows up for others on the next frame, not at the next 400 ms check
+  let docSoon = false;
+  for (const t of ["pointerup", "keyup"])
+    document.addEventListener(t, (e) => {
+      if (!e.isTrusted || docSoon) return;
+      docSoon = true;
+      requestAnimationFrame(() => {
+        docSoon = false;
+        docPresence();
+      });
+    }, { capture: true, passive: true });
 
   // ---- idle ----
   let lastInput = Date.now();
