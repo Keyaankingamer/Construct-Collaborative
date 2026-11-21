@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Construct Collab",
-  "version": "0.3.13",
+  "version": "0.4.0",
   "identifier": "net.constructcollab.app",
   "build": {
     "frontendDist": "../dist/web",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost wss://nos.lol wss://relay.primal.net wss://nostr.mom wss://relay.snort.social wss://offchain.pub wss://relay.damus.io"
     }
   },
   "bundle": {

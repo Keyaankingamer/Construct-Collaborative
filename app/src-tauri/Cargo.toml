@@ -1,6 +1,6 @@
 [package]
 name = "construct-collab"
-version = "0.3.13"
+version = "0.4.0"
 description = "Construct Collab: live collaboration for the Construct 3 editor"
 authors = ["Construct Collab contributors"]
 license = "MIT"
@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
 if-addrs = "0.15.0"
+igd-next = { version = "0.18.0", default-features = false, features = ["aio_tokio"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2", features = [] }

@@ -494,3 +494,10 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **Closing a project opened from a .c3p** can ask "The project '<name>' has unsaved changes" in `dialog#confirmMultipleDialog` with [Save & close] [Don't save] [Cancel] (the buttons appeared twice in the DOM).
 - ✅ `IObjectType.CreateWorldInstance` for a new SDK-made Sprite gives a 0×0 instance (its default image loads later); `SetSize` fixes it.
 - 🧪 **Event sheet paste timing:** pasted rows seem complete in the DOM when the paste returns (reading the tree straight after the last paste as the baseline gave matching sheets and no extra changes in the live tests); not checked row by row.
+
+## Owner round 11 findings (2026-11-22, Windows, WebView2)
+- ✅ **Public Nostr relays for signalling** (`tools/relayprobe.mjs`, ephemeral kind 25719): delivered by nos.lol (185 ms), relay.primal.net (432 ms), nostr.mom (175 ms), relay.snort.social (139 ms), offchain.pub (355 ms). relay.damus.io refused the connection from Node; relay.nostr.band timed out; nostr.wine needs an account. In the app, 5–6 relays connected.
+- ✅ **WebRTC in the app's home window (WebView2):** data channels work between two app copies on one PC ("direct, same network"); raw throughput ~20 MB/s (2.6 MB in ~110 ms, 16–200 KB messages).
+- ✅ **`bufferedamountlow` didn't fire reliably** on WebView2 data channels: waiting for it at a 1 MB high-water mark stalled into a 1 s fallback each time. Keep the buffer high (8 MB; Chrome closes a channel past 16 MB) and use a short fallback timer.
+- ✅ **A hidden (title bar X) app window keeps running at full speed:** `document.visibilityState` stays "visible", and sync through it measured the same. Script `window.close()` destroys the webview instead.
+- 🧪 Hole punching across two real NATs: not testable on one PC (STUN only, no TURN). Symmetric NATs (some mobile/corporate networks) will fail; the UI then suggests UPnP or a VPN.

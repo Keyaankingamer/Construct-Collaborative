@@ -1,8 +1,13 @@
 // Hosting: the room authority (RoomCore) runs here in the home window; the app's native side
 // accepts WebSocket connections on the chosen port and relays their frames to and from here.
 // The room is saved under the app's data folder, so stopping and restarting the host resumes it.
+// Guests on a direct connection (D65) come in through P2PHost's data channels ("p<n>" ids) and are
+// handled the same way; they download the project from here instead of from the native socket.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { RoomCore, parseClientMsg, type Out, type ProjectInfo, type RoomState } from "@cc/shared";
+import { CTRL_CLOSE, CTRL_OPEN } from "./p2putil.js";
+import { P2PHost } from "./p2phost.js";
+import type { Pipe } from "./rtc.js";
 import { roomSlug } from "./util.js";
 
 type HostEvent = { kind: "open"; id: string; local: boolean } | { kind: "msg"; id: string; data: string } | { kind: "close"; id: string };
@@ -12,6 +17,8 @@ export interface HostOptions {
   password?: string;
   port: number;
   allowGuests?: boolean;
+  /** invite code for direct connections through the relays (D65); none = addresses only */
+  inviteCode?: string;
 }
 
 export class Hub {
@@ -26,6 +33,11 @@ export class Hub {
   private savedChanges = -1;
   private savedBlobs = new Set<string>();
   private slug = "";
+  /** direct connections (D65): data channel per "p<n>" id */
+  private peers = new Map<string, Pipe>();
+  private nextPeer = 1;
+  readonly p2p = new P2PHost((pipe) => this.attachPeer(pipe));
+  inviteCode = "";
   port = 0;
   onChange: () => void = () => {};
 
@@ -62,6 +74,10 @@ export class Hub {
     this.port = await invoke<number>("host_start", { port: o.port, onEvent: ch });
     this.room = room;
     this.ticker = setInterval(() => this.dispatch(room.tick(Date.now())), 1000);
+    this.inviteCode = o.inviteCode ?? "";
+    if (this.inviteCode) this.p2p.start(this.inviteCode);
+    this.p2p.onStatus = () => this.onChange();
+    invoke("lan_announce", { name: o.name, port: this.port, password: !!o.password }).catch((e) => console.warn("[CC] LAN discovery:", e));
     this.onChange();
     return this.port;
   }
@@ -71,6 +87,9 @@ export class Hub {
     this.ticker = null;
     if (this.room) this.saveNow();
     this.room = null;
+    this.p2p.stop();
+    for (const p of this.peers.values()) p.close();
+    this.peers.clear();
     this.conns.clear();
     this.local.clear();
     this.project = null;
@@ -92,28 +111,82 @@ export class Hub {
       room.connect(e.id);
     } else if (e.kind === "msg") {
       if (!this.conns.has(e.id)) return;
-      let raw: unknown;
-      try {
-        raw = JSON.parse(e.data);
-      } catch {
-        return;
-      }
-      const t = (raw as { t?: unknown })?.t;
-      if (t === "project.share") return this.onShare(e.id, raw as { info?: Partial<ProjectInfo> });
-      if (t === "project.sync") {
-        // "Sync entire project" (D64): everyone's editor hears it; only the host's acts on it.
-        const by = String((raw as { by?: unknown }).by ?? "A collaborator").slice(0, 40);
-        return this.send([...this.conns], { t: "project.syncRequest", by, from: e.id });
-      }
-      const msg = parseClientMsg(raw);
-      if (!msg) return this.send([e.id], { t: "notice", level: "warn", text: "Malformed message ignored" });
-      this.dispatch(room.handle(e.id, msg, Date.now()));
+      this.handleText(e.id, e.data);
     } else if (e.kind === "close") {
       this.local.delete(e.id);
       if (!this.conns.delete(e.id)) return;
       this.dispatch(room.disconnect(e.id));
     }
     this.onChange();
+  }
+
+  /** A guest's data channel opened (D65). Its editor's session starts with "open". */
+  private attachPeer(pipe: Pipe) {
+    const id = `p${this.nextPeer++}`;
+    this.peers.set(id, pipe);
+    pipe.onText = (s) => {
+      const room = this.room;
+      if (!room) return;
+      if (s === CTRL_OPEN) {
+        if (this.conns.has(id)) this.dispatch(room.disconnect(id)); // the editor reconnected
+        this.conns.add(id);
+        room.connect(id);
+      } else if (s === CTRL_CLOSE) {
+        if (this.conns.delete(id)) this.dispatch(room.disconnect(id));
+      } else if (this.conns.has(id)) this.handleText(id, s);
+      this.onChange();
+    };
+    pipe.onBinary = () => {};
+    pipe.onClose = () => {
+      this.peers.delete(id);
+      if (this.room && this.conns.delete(id)) this.dispatch(this.room.disconnect(id));
+      this.onChange();
+    };
+    this.onChange();
+  }
+
+  /** People connected directly right now. */
+  get directCount() {
+    return [...this.peers.keys()].filter((id) => this.conns.has(id)).length;
+  }
+
+  private handleText(id: string, data: string) {
+    const room = this.room;
+    if (!room) return;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const t = (raw as { t?: unknown })?.t;
+    if (t === "project.get" && this.peers.has(id)) return void this.serveProject(id, String((raw as { hash?: unknown }).hash ?? ""));
+    if (t === "project.share") return this.onShare(id, raw as { info?: Partial<ProjectInfo> });
+    if (t === "project.sync") {
+      // "Sync entire project" (D64): everyone's editor hears it; only the host's acts on it.
+      const by = String((raw as { by?: unknown }).by ?? "A collaborator").slice(0, 40);
+      return this.send([...this.conns], { t: "project.syncRequest", by, from: id });
+    }
+    const msg = parseClientMsg(raw);
+    if (!msg) return this.send([id], { t: "notice", level: "warn", text: "Malformed message ignored" });
+    this.dispatch(room.handle(id, msg, Date.now()));
+  }
+
+  /** The shared project, to a guest on a direct connection: the same frames the native host
+   *  socket sends (project.begin, binary parts, project.end). */
+  private async serveProject(id: string, hash: string) {
+    const pipe = this.peers.get(id);
+    if (!pipe) return;
+    let chunk = await invoke<[number, string] | null>("project_chunk", { hash, index: 0 }).catch(() => null);
+    if (!chunk) return pipe.sendText(JSON.stringify({ t: "project.missing", hash }));
+    pipe.sendText(JSON.stringify({ t: "project.begin", hash, size: chunk[0] }));
+    for (let i = 1; chunk && !pipe.closed; i++) {
+      const bytes = Uint8Array.from(atob(chunk[1]), (c) => c.charCodeAt(0));
+      for (let o = 0; o < bytes.length; o += 64 * 1024) pipe.sendBinary(bytes.slice(o, o + 64 * 1024).buffer);
+      await pipe.drained(); // keep memory bounded on big projects
+      chunk = await invoke<[number, string] | null>("project_chunk", { hash, index: i }).catch(() => null);
+    }
+    pipe.sendText(JSON.stringify({ t: "project.end", hash }));
   }
 
   /** The host's editor opened a project and handed the file to the app: tell everyone. */
@@ -133,7 +206,11 @@ export class Hub {
   }
 
   private send(ids: string[], msg: unknown) {
-    if (ids.length) invoke("host_send", { ids, data: JSON.stringify(msg) }).catch(() => {});
+    if (!ids.length) return;
+    const data = JSON.stringify(msg);
+    const ws = ids.filter((i) => !this.peers.has(i));
+    for (const i of ids) this.peers.get(i)?.sendText(data);
+    if (ws.length) invoke("host_send", { ids: ws, data }).catch(() => {});
   }
 
   private dispatch(outs: Out[]) {
@@ -147,7 +224,11 @@ export class Hub {
       if (o.msg.t === "welcome" && "to" in t && this.project) this.send([t.to], { t: "project", info: this.project });
       if (o.msg.t === "reject" && "to" in t) {
         const id = t.to;
-        setTimeout(() => invoke("host_drop", { id }).catch(() => {}), 50);
+        setTimeout(() => {
+          if (this.peers.has(id)) {
+            if (this.room && this.conns.delete(id)) this.dispatch(this.room.disconnect(id));
+          } else invoke("host_drop", { id }).catch(() => {});
+        }, 50);
       }
     }
   }

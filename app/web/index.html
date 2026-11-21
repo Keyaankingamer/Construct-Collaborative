@@ -65,6 +65,17 @@ footer { margin-top: auto; color: var(--muted); font-size: 11px; text-align: cen
 .port { flex: 0 0 90px; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .stack.tight { gap: 6px; }
+textarea { width: 100%; min-height: 64px; resize: vertical; -webkit-user-select: text; user-select: text; font: 11px/1.35 ui-monospace, Consolas, monospace; color: var(--fg); background: var(--input); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; outline: none; word-break: break-all; }
+textarea:focus { border-color: var(--accent); }
+details > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+details[open] > summary { margin-bottom: 8px; }
+.check { flex-direction: row; align-items: flex-start; gap: 8px; color: var(--fg); }
+.check input { width: auto; margin-top: 2px; }
+.code-big code { font-size: 15px; letter-spacing: .04em; }
+.section-t { font-size: 12px; font-weight: 600; }
+.lan { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; }
+.lan .n { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan .a { color: var(--muted); font-size: 12px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -96,8 +107,8 @@ footer { margin-top: auto; color: var(--muted); font-size: 11px; text-align: cen
 
     <div id="pane-join">
       <div class="stack">
-        <label>Host's address
-          <input id="j-addr" placeholder="100.101.102.103 or 192.168.1.20" autocomplete="off" spellcheck="false">
+        <label>Invite code or host's address
+          <input id="j-addr" placeholder="CC-XXXX-XXXX-XXXX-XXXX or 192.168.1.20" autocomplete="off" spellcheck="false">
         </label>
         <label>Room password
           <input id="j-pw" type="password" placeholder="If the host set one" autocomplete="off">
@@ -105,7 +116,20 @@ footer { margin-top: auto; color: var(--muted); font-size: 11px; text-align: cen
         <div class="chips" id="recent"></div>
         <div class="err" id="j-err" hidden></div>
         <button class="primary" id="j-go">Join room</button>
-        <div class="hint">Ask the host for their address. You need to be on the same network, or both on Tailscale / Radmin VPN.</div>
+        <div id="j-reply-box" class="stack tight" hidden>
+          <div class="section-t">Send this reply code back to the host</div>
+          <textarea id="j-reply" readonly></textarea>
+          <div class="row"><button class="small" id="j-reply-copy">Copy</button><span class="hint">You're connected once they paste it in.</span></div>
+        </div>
+        <div id="j-lan-box" class="stack tight" hidden>
+          <div class="section-t">Rooms on your network</div>
+          <div id="j-lan" class="stack tight"></div>
+        </div>
+        <div class="hint">An <b>invite code</b> works over the internet with no setup. An <b>address</b> needs the same network, a VPN (Tailscale, Radmin VPN), or the host's router port opened.</div>
+        <details>
+          <summary>Invite codes don't connect?</summary>
+          <div class="hint">Ask the host for a <b>manual code</b> (Host a room → "Connect someone by hand"), paste it above and press Join. You'll get a reply code to send back. This needs no relays, but still a direct path between you; if that fails too, use an address over a VPN.</div>
+        </details>
       </div>
     </div>
 
@@ -122,14 +146,36 @@ footer { margin-top: auto; color: var(--muted); font-size: 11px; text-align: cen
             <input id="h-port" inputmode="numeric" placeholder="47800" autocomplete="off">
           </label>
         </div>
+        <label class="check"><input type="checkbox" id="h-p2p" checked><span>Invite codes: let people join over the internet with a code, no setup<br><span class="hint">Finds each other through public relays (encrypted), then connects directly.</span></span></label>
         <div class="err" id="h-err" hidden></div>
         <button class="primary" id="h-go">Start hosting</button>
         <div class="hint">Your computer runs the room while you work. Teammates join with your address. The room is saved, so you can stop and carry on later.</div>
       </div>
       <div id="host-live" class="stack" hidden>
         <div class="live"><span class="dot ok"></span><span id="hl-title"></span></div>
-        <div class="hint">Send teammates one of these addresses<span id="hl-pw-hint"></span>:</div>
+        <div id="hl-invite" class="stack tight">
+          <div class="hint">Send teammates this <b>invite code</b><span class="hl-pw"></span>. It works over the internet:</div>
+          <div class="addr code-big"><code id="hl-code"></code><span class="kind" id="hl-code-st"></span><button class="small" id="hl-code-copy">Copy</button></div>
+        </div>
+        <div class="hint" id="hl-addr-t">Or one of these addresses<span class="hl-pw"></span> (same network or VPN):</div>
         <div id="hl-addrs" class="stack tight"></div>
+        <div class="stack tight">
+          <div class="row"><button class="small" id="hl-upnp">Open my router to the internet (UPnP)</button></div>
+          <div id="hl-upnp-out" class="stack tight" hidden></div>
+        </div>
+        <details id="hl-manual">
+          <summary>Connect someone by hand (if invite codes don't work)</summary>
+          <div class="stack tight">
+            <div class="hint">Make a code for one person, send it, then paste the reply code they send back.</div>
+            <div class="row"><button class="small" id="hl-mk">Make a code</button></div>
+            <div id="hl-m" class="stack tight" hidden>
+              <textarea id="hl-mcode" readonly></textarea>
+              <div class="row"><button class="small" id="hl-mcopy">Copy</button></div>
+              <label>Their reply code<textarea id="hl-mreply" placeholder="CCA1…"></textarea></label>
+              <div class="row"><button class="small primary" id="hl-mgo">Connect</button><span class="hint" id="hl-mst"></span></div>
+            </div>
+          </div>
+        </details>
         <div class="row">
           <button id="hl-open">Open Construct</button>
           <button id="hl-stop">Stop hosting</button>

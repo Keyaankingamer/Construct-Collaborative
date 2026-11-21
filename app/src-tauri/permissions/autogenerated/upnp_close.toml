@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upnp-close"
+description = "Enables the upnp_close command without any pre-configured scope."
+commands.allow = ["upnp_close"]
+
+[[permission]]
+identifier = "deny-upnp-close"
+description = "Denies the upnp_close command without any pre-configured scope."
+commands.deny = ["upnp_close"]

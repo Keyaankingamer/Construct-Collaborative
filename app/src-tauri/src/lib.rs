@@ -6,6 +6,10 @@
 //   editor - https://editor.construct.net with the collab core injected before any page script.
 //            The editor's CSP forbids page WebSockets, so its connection lives here (`net_*`).
 //
+// Direct (P2P) connections (D65): WebRTC lives in the home window (webview); an editor joining a
+// room by invite code connects to "p2p:<code>", which this side bridges to the home window
+// (`cc://p2p` events out, `p2p_event` back in). Also: UPnP port opening and LAN room discovery.
+//
 // The native side is deliberately dumb: it moves text frames between WebSockets and the webviews.
 // All collaboration logic stays in TypeScript (shared/, core/), the same code the tests cover.
 
@@ -51,8 +55,22 @@ struct SharedProject {
     bytes: Arc<Vec<u8>>,
 }
 
+/// A UPnP port mapping we made on the router (removed when hosting stops).
+struct Upnp {
+    gateway: igd_next::aio::Gateway<igd_next::aio::tokio::Tokio>,
+    port: u16,
+    renew: JoinHandle<()>,
+}
+
 #[derive(Default)]
 struct AppState {
+    /// the editor's direct connection: generation (stale events are dropped) and its event channel
+    p2p: Mutex<Option<(u64, Channel<NetEvent>)>>,
+    /// a project being downloaded over a direct connection (hash, total, bytes, last progress)
+    p2p_in: Mutex<Option<(String, u64, Vec<u8>, usize)>>,
+    upnp: Mutex<Option<Upnp>>,
+    /// LAN discovery responder while hosting
+    lan: Mutex<Option<JoinHandle<()>>>,
     shared_project: Arc<Mutex<Option<SharedProject>>>,
     /// host side: chunks of a project being handed over by the editor (hash, bytes so far)
     upload: Mutex<Option<(String, Vec<u8>)>>,
@@ -266,6 +284,9 @@ fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String
     let received = state.received.clone();
     let label = window.label().to_string();
     stop_client(&state, &label);
+    if url.starts_with("p2p:") {
+        return p2p_connect(window, &state, url, on_event);
+    }
     if !(url.starts_with("ws://") || url.starts_with("wss://")) {
         return Err("Room address must look like ws://<ip>:47800/ws".into());
     }
@@ -340,6 +361,89 @@ fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String
     });
     state.clients.lock().unwrap().insert(label, NetClient { tx, task });
     Ok(())
+}
+
+static P2P_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// The editor joins over a direct connection held by the home window: hand its frames over.
+fn p2p_connect(window: WebviewWindow, state: &AppState, url: String, on_event: Channel<NetEvent>) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    if app.get_webview_window("home").is_none() {
+        return Err("The Construct Collab window is closed".into());
+    }
+    let gen = P2P_GEN.fetch_add(1, Ordering::Relaxed);
+    *state.p2p.lock().unwrap() = Some((gen, on_event));
+    let (tx, mut rx) = unbounded_channel::<Message>();
+    let _ = app.emit_to("home", "cc://p2p", json!({ "kind": "connect", "gen": gen, "url": url }));
+    let task = tauri::async_runtime::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            match m {
+                Message::Text(t) => {
+                    let _ = app.emit_to("home", "cc://p2p", json!({ "kind": "send", "gen": gen, "data": t.to_string() }));
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = app.emit_to("home", "cc://p2p", json!({ "kind": "close", "gen": gen }));
+    });
+    state.clients.lock().unwrap().insert(window.label().to_string(), NetClient { tx, task });
+    Ok(())
+}
+
+/// Home window → the editor's direct connection: open / msg / close, and project download frames.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn p2p_event(state: tauri::State<AppState>, gen: u64, kind: String, data: Option<String>, hash: Option<String>, total: Option<u64>) {
+    let guard = state.p2p.lock().unwrap();
+    let Some((g, ch)) = guard.as_ref() else { return };
+    if *g != gen {
+        return; // an older connection's event
+    }
+    match kind.as_str() {
+        "open" => {
+            let _ = ch.send(NetEvent::Open);
+        }
+        "msg" => {
+            if let Some(d) = data {
+                let _ = ch.send(NetEvent::Msg { data: d });
+            }
+        }
+        "close" => {
+            let _ = ch.send(NetEvent::Close { reason: data.unwrap_or_else(|| "Connection lost".into()) });
+        }
+        "project_begin" => {
+            if let Some(h) = hash {
+                let t = total.unwrap_or(0);
+                *state.p2p_in.lock().unwrap() = Some((h, t, Vec::with_capacity(t as usize), 0));
+                let _ = ch.send(NetEvent::Progress { received: 0, total: t });
+            }
+        }
+        "project_data" => {
+            use base64::Engine;
+            let Some(d) = data else { return };
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(d) else { return };
+            let mut inc = state.p2p_in.lock().unwrap();
+            if let Some((_, t, buf, last)) = inc.as_mut() {
+                buf.extend_from_slice(&bytes);
+                if buf.len() - *last >= 256 * 1024 || buf.len() as u64 >= *t {
+                    *last = buf.len();
+                    let _ = ch.send(NetEvent::Progress { received: buf.len() as u64, total: *t });
+                }
+            }
+        }
+        "project_end" => {
+            if let Some((h, _, bytes, _)) = state.p2p_in.lock().unwrap().take() {
+                let size = bytes.len() as u64;
+                let mut r = state.received.lock().unwrap();
+                r.clear();
+                r.insert(h.clone(), bytes);
+                drop(r);
+                let _ = ch.send(NetEvent::Project { hash: h, size });
+            }
+        }
+        _ => {}
+    }
 }
 
 fn host_of(url: &str) -> String {
@@ -483,10 +587,14 @@ fn host_drop(state: tauri::State<AppState>, id: String) {
 }
 
 #[tauri::command]
-fn host_stop(state: tauri::State<AppState>) {
-    if let Some(h) = state.host.lock().unwrap().take() {
+async fn host_stop(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let h = state.host.lock().unwrap().take();
+    if let Some(h) = h {
         stop_host(h);
     }
+    lan_stop(&state);
+    upnp_stop(&state).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -531,6 +639,23 @@ fn project_put(state: tauri::State<AppState>, hash: String, index: u32, last: bo
         *state.shared_project.lock().unwrap() = Some(SharedProject { hash, bytes: Arc::new(bytes) });
     }
     Ok(())
+}
+
+/// Host's home window: one base64 chunk (256 KiB) of the shared project, for a collaborator on a
+/// direct connection (D65). None if that project isn't the shared one or the index is past the end.
+#[tauri::command]
+fn project_chunk(state: tauri::State<AppState>, hash: String, index: u32) -> Option<(u64, String)> {
+    use base64::Engine;
+    let p = state.shared_project.lock().unwrap().clone()?;
+    if p.hash != hash {
+        return None;
+    }
+    let start = index as usize * PROJECT_CHUNK;
+    if start >= p.bytes.len() && !(start == 0 && p.bytes.is_empty()) {
+        return None;
+    }
+    let end = (start + PROJECT_CHUNK).min(p.bytes.len());
+    Some((p.bytes.len() as u64, base64::engine::general_purpose::STANDARD.encode(&p.bytes[start..end])))
 }
 
 /// Client's editor: one base64 chunk (1 MiB) of a downloaded project; None when past the end.
@@ -664,6 +789,155 @@ fn local_addresses() -> Vec<Addr> {
 }
 
 // ------------------------------------------------------------------------------------------
+// UPnP: ask the router to forward the hosting port (D66), so people can join by internet address
+// ------------------------------------------------------------------------------------------
+
+const UPNP_LEASE: u32 = 2 * 60 * 60; // renewed hourly; expires on its own if the app dies
+
+/// True for addresses that aren't reachable from the internet (the router is behind another NAT).
+fn not_public(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
+#[tauri::command]
+async fn upnp_open(state: tauri::State<'_, AppState>, port: u16) -> Result<Value, String> {
+    upnp_stop(&state).await;
+    let mut opts = igd_next::SearchOptions::default();
+    opts.timeout = Some(Duration::from_secs(4));
+    opts.single_search_timeout = Some(Duration::from_secs(3));
+    let gw = igd_next::aio::tokio::search_gateway(opts)
+        .await
+        .map_err(|_| "Your router didn't answer. It may not support UPnP, or UPnP is turned off in its settings.".to_string())?;
+    // our address on the router's network
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    probe.connect(gw.addr).map_err(|e| e.to_string())?;
+    let local_ip = probe.local_addr().map_err(|e| e.to_string())?.ip();
+    let local = std::net::SocketAddr::new(local_ip, port);
+    gw.add_port(igd_next::PortMappingProtocol::TCP, port, local, UPNP_LEASE, "Construct Collab")
+        .await
+        .map_err(|e| format!("Your router refused to open port {port}: {e}. Another computer may already use it; try another port."))?;
+    let external = gw.get_external_ip().await.map_err(|e| format!("Port opened, but the router didn't say its internet address: {e}"))?;
+    let g2 = gw.clone();
+    let renew = tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+            let _ = g2.add_port(igd_next::PortMappingProtocol::TCP, port, local, UPNP_LEASE, "Construct Collab").await;
+        }
+    });
+    *state.upnp.lock().unwrap() = Some(Upnp { gateway: gw, port, renew });
+    Ok(json!({ "ip": external.to_string(), "port": port, "reachable": !not_public(&external) }))
+}
+
+async fn upnp_stop(state: &AppState) {
+    let u = state.upnp.lock().unwrap().take();
+    if let Some(u) = u {
+        u.renew.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(3), u.gateway.remove_port(igd_next::PortMappingProtocol::TCP, u.port)).await;
+    }
+}
+
+#[tauri::command]
+async fn upnp_close(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    upnp_stop(&state).await;
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------
+// LAN discovery (D67): the host answers "CCDISCOVER1" broadcasts on UDP 47801 with its room
+// ------------------------------------------------------------------------------------------
+
+const LAN_PORT: u16 = 47801;
+const LAN_ASK: &[u8] = b"CCDISCOVER1";
+
+#[tauri::command]
+async fn lan_announce(state: tauri::State<'_, AppState>, name: String, port: u16, password: bool) -> Result<(), String> {
+    if let Some(t) = state.lan.lock().unwrap().take() {
+        t.abort();
+    }
+    let sock = tokio::net::UdpSocket::bind(("0.0.0.0", LAN_PORT)).await.map_err(|e| format!("LAN discovery unavailable: {e}"))?;
+    let reply = json!({ "cc": 1, "name": name.chars().take(60).collect::<String>(), "port": port, "pw": password }).to_string();
+    let task = tauri::async_runtime::spawn(async move {
+        let mut buf = [0u8; 64];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else { continue };
+            if &buf[..n] == LAN_ASK {
+                let _ = sock.send_to(reply.as_bytes(), from).await;
+            }
+        }
+    });
+    *state.lan.lock().unwrap() = Some(task);
+    Ok(())
+}
+
+fn lan_stop(state: &AppState) {
+    if let Some(t) = state.lan.lock().unwrap().take() {
+        t.abort();
+    }
+}
+
+#[derive(Serialize)]
+struct FoundRoom {
+    name: String,
+    ip: String,
+    port: u16,
+    password: bool,
+}
+
+/// Rooms hosted on this network (each answering host, once), within ~0.8 s.
+#[tauri::command]
+async fn lan_scan() -> Result<Vec<FoundRoom>, String> {
+    let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?;
+    sock.set_broadcast(true).map_err(|e| e.to_string())?;
+    let mut targets: Vec<std::net::Ipv4Addr> = vec![std::net::Ipv4Addr::BROADCAST, std::net::Ipv4Addr::LOCALHOST];
+    for i in if_addrs::get_if_addrs().unwrap_or_default() {
+        if let if_addrs::IfAddr::V4(v4) = &i.addr {
+            if let Some(b) = v4.broadcast {
+                if !targets.contains(&b) {
+                    targets.push(b);
+                }
+            }
+        }
+    }
+    for t in &targets {
+        let _ = sock.send_to(LAN_ASK, (*t, LAN_PORT)).await;
+    }
+    let mut found: Vec<FoundRoom> = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+    let mut buf = [0u8; 512];
+    while let Ok(Ok((n, from))) = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf)).await {
+        let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) else { continue };
+        if v.get("cc").and_then(|c| c.as_u64()) != Some(1) {
+            continue;
+        }
+        let ip = if from.ip().is_loopback() { "127.0.0.1".to_string() } else { from.ip().to_string() };
+        let port = v.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+        let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("Room").to_string();
+        let password = v.get("pw").and_then(|p| p.as_bool()).unwrap_or(false);
+        // the same host can answer on several addresses (loopback, VPN, LAN): prefer LAN, then
+        // anything over loopback
+        let rank = |s: &str| match s.parse::<std::net::Ipv4Addr>() {
+            Ok(a) if a.is_loopback() => 0,
+            Ok(a) if a.is_private() => 2,
+            _ => 1,
+        };
+        if let Some(f) = found.iter_mut().find(|f| f.port == port && f.name == name) {
+            if rank(&ip) > rank(&f.ip) {
+                f.ip = ip;
+            }
+            continue;
+        }
+        found.push(FoundRoom { name, ip, port, password });
+    }
+    Ok(found)
+}
+
+// ------------------------------------------------------------------------------------------
 // App
 // ------------------------------------------------------------------------------------------
 
@@ -675,7 +949,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config, set_config, app_state, set_room, leave_room, get_room, editor_status, get_editor_status,
             show_home, open_editor, net_connect, net_send, net_close, host_start, host_send, host_drop, host_stop,
-            host_port, room_load, room_save, room_forget, local_addresses, project_put, project_take
+            host_port, room_load, room_save, room_forget, local_addresses, project_put, project_take,
+            p2p_event, project_chunk, upnp_open, upnp_close, lan_announce, lan_scan
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -737,9 +1012,13 @@ pub fn run() {
                 show_home(app.clone());
             }
             if let RunEvent::Exit = event {
-                if let Some(h) = app.state::<AppState>().host.lock().unwrap().take() {
+                let st = app.state::<AppState>();
+                if let Some(h) = st.host.lock().unwrap().take() {
                     stop_host(h);
                 }
+                lan_stop(&st);
+                // remove the router mapping now (it would expire within 2 h anyway)
+                tauri::async_runtime::block_on(upnp_stop(&st));
             }
         });
 }

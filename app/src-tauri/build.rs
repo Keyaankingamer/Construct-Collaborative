@@ -5,7 +5,8 @@ const COMMANDS: &[&str] = &[
     "get_config", "set_config", "app_state", "set_room", "leave_room", "get_room", "editor_status",
     "get_editor_status", "show_home", "open_editor", "net_connect", "net_send", "net_close",
     "host_start", "host_send", "host_drop", "host_stop", "host_port", "room_load", "room_save",
-    "room_forget", "local_addresses", "project_put", "project_take",
+    "room_forget", "local_addresses", "project_put", "project_take", "p2p_event", "project_chunk",
+    "upnp_open", "upnp_close", "lan_announce", "lan_scan",
 ];
 
 fn main() {

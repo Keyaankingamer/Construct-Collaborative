@@ -39,11 +39,14 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | Layout sync | ✅ Two-way moves/selections, plugin property edits, **layer moves (D33) and real remote deletes (D35)** verified live with two copies (2026-11-19). New Tilemaps no longer echo back and forth (D38). New objects reach a layout with **no objects yet** once it's open (D39, verified live 2026-11-19, 0.3.5). **0.3.7:** layers add/delete/rename/reorder (D46) and exact selection boxes for perspective, field of view and parallax (D43), verified live |
 | Object settings (round 3) | ✅ **Verified live 2026-11-19 (0.3.3):** instance variable add / rename / delete and per-instance values; behaviors add/remove; effects add (incl. duplicates). ✅ **Tilemap painting (0.3.4, D37):** draw, erase, undo and simultaneous painting on different cells, both directions, verified live 2026-11-19. **0.3.7:** tilemap strokes sent ~0.5 s after they end. Project / layout / layer settings (D44), project files (D45), and behavior/effect renames and order (D47) sync live, all verified with two copies |
 | Hosting | ✅ In the app (one click, saved rooms); optional headless `npx construct-collab host` |
+| Connecting (owner round 11) | ✅ Four ways, no accounts: **invite code** (direct WebRTC, found through public Nostr relays, D65), **manual codes** (same, swapped by hand), **address** (LAN/VPN, plus **UPnP** router opening, D66), **Rooms on your network** (D67). Verified live on one PC: invite and manual codes, project download, sync speed equal to addresses, LAN list. ⬜ across two networks; ⬜ UPnP mapping (this network's router has no UPnP) |
 | Owner test round 1 (2026-11-18) | Fixed: **layout sync never sent anything** when the project contained a single-global object, e.g. our own Construct Collab object (`GetAllInstances` throws; now skipped, and layout-loop errors are no longer silent); selection boxes now use the zoom readout exactly; preview robustness (only waits for members that answer, says so if no preview opened); chosen colour clashes explained; presence dots only for the doc people are in. Added D23 project sharing, D24, D25. All verified with two app copies |
 | Owner test round 2 (2026-11-18) | Fixed and previously verified: colour changes, exact selection boxes, settings lock, plugin properties, in-place event variable/group edits, resync freezes and big-sheet lag. Its open settings question is superseded by D30-D33; behavior/effect add/remove and tilemaps remain open. |
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**Owner round 11 (2026-11-22, 0.4.0): more ways to connect.** Invite codes (direct P2P over the internet, no setup), manual codes, UPnP router opening, rooms on your network. Same machine, two copies: invite code connects in a few seconds; event row 37–41 ms, nudge 15 ms, drag on every mouse move, 2 MB image 1.47 s (address: 1.37 s), project download 1.8 s; works with the Collab window closed. D65–D67.
 
 **Owner round 10 (2026-11-21, 0.3.13): event sheets and the rest as fast as layouts, one person per object's images, "Sync entire project".** Measured with two copies, from Alice's change to the row appearing in Bob's sheet:
 
@@ -226,6 +229,9 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D62 | **Event sheets and the rest, instant.** After applying collaborators' rows the sheet no longer pauses 250 ms + a 600 ms quiet window: the sheet as our pastes left it is read before any wait, and becomes the baseline; Construct's late re-render is adopted for 500 ms unless the user worked in the sheet since the batch began, in which case it's diffed and shared (before, an edit in that window was silently absorbed until drift repair). The next batch starts at once (the 200 ms selection re-check runs in the background and keeps the user's saved selection). Capture debounce 20 ms (was 40). Selection presence on the next frame after press / release / key; typing presence throttle 40 ms (was 150); sheets tracked on the frame after input. Elsewhere: open-tab presence on the frame after input, the Properties lock taken on the frame after the user touches the bar, structure check 1 s (was 2), host project check 0.5 s (was 1) | Owner: "now do the same for event sheets and everything else" | Shorter fixed pauses (Construct's paste re-render needs a baseline rule anyway) |
 | D63 | **One person per object's images, enforced at once.** The image editor is detected the moment a dialog opens (observers on `open` and body children, not a 300 ms poll). Its caption is any "… Editor: <type>" ("Animations Editor", "Image Editor", "Tiled Background Editor"); before, only Sprites matched, so 9-patch / Tiled Background had no lock. Until the server confirms our `img:` lock, trusted input in the editor's work areas is blocked (Escape and the title bar still work). Bumped after opening at the same moment: presence cleared | Owner: "make sure 2 people can't be editing the sprites of the same object at once" | — |
 | D64 | **Sync entire project.** A small link at the bottom of the Collab panel, with a confirm. Host: shares a fresh capture marked `sync: "all"`, which every guest opens right away. Guest: sends `project.sync`; the hub relays `project.syncRequest`; the host's editor shares a copy marked with the asker's session, which only they open (others get the usual update card). The hub strips `sync` from the stored info (late joiners). During a sync, Construct's "unsaved changes" prompt on closing the old copy is answered Don't save (everything in it is already the room's); a sync arriving mid-open runs after it | Owner: "add a button to sync the entire project, out of the way but existant" | Re-sending every sheet / layout as ops (only covers what's open; a reopen is exact) |
+| D65 | **Supersedes D20's removal of browser-to-browser codes: direct connections are back, in the app.** WebRTC (system webview) in the home window; one ordered data channel per guest carries the unchanged room protocol. **Invite code** ("CC-XXXX-XXXX-XXXX-XXXX", 80 random bits, kept per room name so it survives restarts): host and guest meet through public Nostr relays (6, probed with `tools/relayprobe.mjs`) using ephemeral events (kind 25719, not stored), tagged with a hash of the code and AES-GCM-encrypted with a key from the code (only code holders can read or forge them); guest says hello every 2.5 s, host answers with an offer, guest with an answer, both with every ICE candidate (non-trickle, ≤2.5 s gathering); STUN (Google, Cloudflare) for hole punching, no TURN. **Manual codes** ("CCO1.…"/"CCA1.…", deflated SDP) do the same swap by hand. The editor joins `p2p:<code>`: the app bridges it to the home window (`cc://p2p` out, `p2p_event` in); the channel outlives the editor's connection ("\u0002open"/"\u0002close" start and end its room session). Long messages are split into 16 KB parts; the project file is served by the host's hub (`project_chunk`) as 64 KB binary parts. Room password still applies | Owner: "the dream setup is direct P2P… keeping many options for how to connect" | **Steam invites**: needs a paid Steamworks app ID (using the Spacewar test ID breaks Steam's terms); a signalling server of ours (cost, accounts); TURN relays (no free reliable ones); MQTT brokers/BitTorrent trackers (test-grade, unencrypted) |
+| D66 | **UPnP: "Open my router to the internet"** while hosting (opt-in button): finds the router (igd-next), maps the hosting TCP port to this PC for 2 h, renewed hourly, removed when hosting stops or the app quits; shows the internet address, and warns when the router's own address isn't public (provider NAT: it won't work from outside) | Clean, direct, no third party when the router allows it | NAT-PMP/PCP (fewer routers; maybe later) |
+| D67 | **Rooms on your network**: the host answers "CCDISCOVER1" UDP broadcasts on port 47801 with its room name, port and whether it has a password; the Join tab broadcasts every 5 s while open and lists rooms with a Join button (LAN address preferred over VPN/loopback) | Zero typing on the same network | mDNS (more moving parts) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -292,7 +298,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 8 (0.3.11): object types / families / containers live (D56), full transform (D57), Z order (D58), multi-selection edits (D59). Verified live 2026-11-19.
 - [x] Owner round 9 (0.3.12): instant input-driven layout sync, per-frame drags, room log merging, faster timers (D60); type-creation crash and Z order fixes (D61). Verified live 2026-11-21.
 - [x] Owner round 10 (0.3.13): event sheets without the post-apply pause, edits during an apply shared (D62); image locks verified and instant (D63); "Sync entire project" (D64). Verified live 2026-11-21.
-- [ ] Owner retest of 0.3.13 (round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Owner round 11 (0.4.0): invite codes (D65), manual codes, UPnP (D66), rooms on your network (D67). Verified live on one PC 2026-11-22.
+- [ ] **Two networks:** join by invite code from a different network (e.g. a phone hotspot); note the route shown in the Collab window ("direct over the internet"). Try UPnP on a router that has it.
+- [ ] Owner retest of 0.4.0 (round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
@@ -410,6 +418,31 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-22 · Owner round 11 (Claude Opus 5.5), v0.4.0: more ways to connect
+- **Owner:** better connections, ideally direct P2P; keep the current methods and add more; Steam invites only if needed.
+- **Built:**
+  - D65 invite codes (WebRTC through public Nostr relays) and manual codes;
+  - D66 UPnP router opening;
+  - D67 rooms on your network.
+  - New files: `app/web/p2putil.ts` (codes, framing; 8 tests), `signal.ts` (relays), `rtc.ts` (data channel pipe), `p2phost.ts`, `p2pguest.ts`; Rust `p2p_connect`/`p2p_event`, `project_chunk`, `upnp_open/close`, `lan_announce/scan`.
+  - Tools: `tools/e2e-p2p.sh` (like e2e-two-apps, Bob joins by invite code), `tools/relayprobe.mjs`.
+- **Measured (one PC, two copies):**
+  - over the invite code: event row 37–41 ms, three quick rows 31–37 ms each, selection 27–32 ms, nudge 15 ms, drag 59 updates for 60 moves;
+  - project download 1.8 s;
+  - 2 MB image 1.47 s (1.37 s by address);
+  - all the same with both Collab windows closed (hidden).
+- **Found and fixed live:**
+  - the data channel's "buffer low" event didn't fire reliably in WebView2, so each pause waited its 1 s fallback (2 MB image 5.3 s): now pauses only past 8 MB, 15 ms fallback;
+  - a stale relay status replaced "Connected";
+  - a failed invite attempt's reason vanished when the editor retried (now kept in the status line);
+  - LAN list showed a VPN address instead of the LAN one.
+- **Not verified:**
+  - two different networks (hole punching through real NATs);
+  - a UPnP mapping (this network's router doesn't answer UPnP; the error message was checked);
+  - macOS.
+- **Test note:** `window.close()` from script destroys the home webview (the room with it); the title bar X only hides it. Use WM_CLOSE to simulate (scratch `closehome.ps1`).
+- 151 tests, lint and typecheck pass.
 
 ### 2026-11-21 · Owner round 10 (Claude Opus 5.5), v0.3.13
 - **Owner:** the round 9 speed-up for event sheets and everything else; two people must not edit the same object's images at once; a tucked-away "sync the entire project" button.

@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DEFAULT_PORT, PALETTE, textOn } from "@cc/shared";
 import { Hub } from "./hub.js";
+import { P2PGuest } from "./p2pguest.js";
+import { makeInviteCode, manualKind, parseInviteCode } from "./p2putil.js";
 import { toWsUrl } from "./util.js";
 
 interface Profile {
@@ -13,7 +15,9 @@ interface Profile {
 interface Config {
   profile?: Profile;
   recent?: string[];
-  host?: { name?: string; port?: number };
+  host?: { name?: string; port?: number; p2p?: boolean };
+  /** invite code per room name, so a code keeps working when the host restarts the room (D65) */
+  invites?: Record<string, string>;
   tab?: "join" | "host";
 }
 interface Room {
@@ -32,6 +36,12 @@ interface EditorStatus {
   color?: string | null;
   taken?: { color: string; name: string }[];
 }
+interface FoundRoom {
+  name: string;
+  ip: string;
+  port: number;
+  password: boolean;
+}
 interface Addr {
   ip: string;
   name: string;
@@ -47,6 +57,8 @@ let status: EditorStatus = {};
 let allowGuests = false;
 let hostPassword = "";
 const hub = new Hub();
+const guest = new P2PGuest();
+let upnp: { ip: string; port: number; reachable: boolean } | null = null;
 
 function initials(name: string) {
   const p = name.trim().split(/\s+/);
@@ -103,6 +115,7 @@ function renderProfile() {
 // ---------------------------------------------------------------- tabs
 function setTab(t: "join" | "host") {
   cfg.tab = t;
+  if (t === "join") void scanLan();
   $("tab-join").setAttribute("aria-selected", String(t === "join"));
   $("tab-host").setAttribute("aria-selected", String(t === "host"));
   $("pane-join").hidden = t !== "join";
@@ -123,22 +136,77 @@ function renderRecent() {
   }
 }
 
-async function join() {
+async function join(addrIn?: string) {
   const err = $("j-err");
   err.hidden = true;
+  $("j-reply-box").hidden = true;
   if (!profileOk()) return;
-  const addr = $<HTMLInputElement>("j-addr").value.trim();
-  const url = toWsUrl(addr);
-  if (!url) {
-    err.textContent = "Enter the host's address, e.g. 100.101.102.103 or 192.168.1.20.";
-    err.hidden = false;
+  const input = addrIn ?? $<HTMLInputElement>("j-addr").value.trim();
+  const fail = (m: string) => ((err.textContent = m), (err.hidden = false));
+  const password = $<HTMLInputElement>("j-pw").value || undefined;
+  // A manual code from the host (D65): make our reply, show it, and join; the connection opens
+  // when the host pastes the reply.
+  const mk = manualKind(input);
+  if (mk === "answer") return fail("That's a reply code: it goes in the host's window, not here.");
+  if (mk === "offer") {
+    const r = await guest.acceptManualInvite(input);
+    if (!r) return fail("That manual code is incomplete or damaged. Copy the whole code again.");
+    $<HTMLTextAreaElement>("j-reply").value = r.reply;
+    $("j-reply-box").hidden = false;
+    await setRoom({ url: r.url, password, name: "a manual connection" });
+    await invoke("open_editor");
     return;
   }
-  cfg.recent = [addr, ...(cfg.recent ?? []).filter((x) => x !== addr)].slice(0, 5);
+  const code = parseInviteCode(input);
+  const url = code ? `p2p:${code}` : toWsUrl(input);
+  if (!url) return fail("Enter an invite code (CC-XXXX-XXXX-XXXX-XXXX) or the host's address (e.g. 192.168.1.20).");
+  const shown = code ?? input;
+  cfg.recent = [shown, ...(cfg.recent ?? []).filter((x) => x !== shown)].slice(0, 5);
   await save();
   renderRecent();
-  await setRoom({ url, password: $<HTMLInputElement>("j-pw").value || undefined, name: addr });
+  await setRoom({ url, password, name: code ? `invite ${code}` : input });
   await invoke("open_editor");
+}
+
+// ---------------------------------------------------------------- rooms on this network (D67)
+let scanning = false;
+async function scanLan() {
+  if (scanning || cfg.tab !== "join" || hub.running) return;
+  scanning = true;
+  try {
+    const found = await invoke<FoundRoom[]>("lan_scan").catch(() => [] as FoundRoom[]);
+    const box = $("j-lan");
+    box.replaceChildren();
+    $("j-lan-box").hidden = !found.length;
+    for (const f of found) {
+      const row = document.createElement("div");
+      row.className = "lan";
+      const n = document.createElement("span");
+      n.className = "n";
+      n.textContent = `${f.password ? "🔒 " : ""}${f.name}`;
+      const a = document.createElement("span");
+      a.className = "a";
+      const addr = f.port === DEFAULT_PORT ? f.ip : `${f.ip}:${f.port}`;
+      a.textContent = addr;
+      const b = document.createElement("button");
+      b.className = "small primary";
+      b.textContent = "Join";
+      b.onclick = () => {
+        $<HTMLInputElement>("j-addr").value = addr;
+        if (f.password && !$<HTMLInputElement>("j-pw").value) {
+          $("j-err").textContent = "This room has a password: enter it, then press Join.";
+          $("j-err").hidden = false;
+          $("j-pw").focus();
+          return;
+        }
+        void join(addr);
+      };
+      row.append(n, a, b);
+      box.append(row);
+    }
+  } finally {
+    scanning = false;
+  }
 }
 
 async function setRoom(r: Room | null) {
@@ -161,12 +229,15 @@ async function startHosting() {
     return;
   }
   hostPassword = $<HTMLInputElement>("h-pw").value;
+  const p2p = $<HTMLInputElement>("h-p2p").checked;
+  const invites = (cfg.invites ??= {});
+  const inviteCode = p2p ? (invites[name] ??= makeInviteCode()) : undefined;
   const btn = $<HTMLButtonElement>("h-go");
   btn.disabled = true;
   btn.textContent = "Starting…";
   try {
-    const actual = await hub.start({ name, password: hostPassword || undefined, port, allowGuests });
-    cfg.host = { name, port: portIn ? port : undefined };
+    const actual = await hub.start({ name, password: hostPassword || undefined, port, allowGuests, inviteCode });
+    cfg.host = { name, port: portIn ? port : undefined, p2p };
     await save();
     await setRoom({ url: `ws://127.0.0.1:${actual}/ws`, password: hostPassword || undefined, name, hosting: true });
     await renderHosting();
@@ -182,6 +253,8 @@ async function startHosting() {
 
 async function stopHosting() {
   await hub.stop();
+  upnp = null;
+  $("hl-upnp-out").hidden = true;
   if (room?.hosting) await setRoom(null);
   await renderHosting();
 }
@@ -191,8 +264,17 @@ async function renderHosting() {
   $("host-live").hidden = !hub.running;
   if (!hub.running) return;
   const n = hub.members;
-  $("hl-title").textContent = `"${hub.name}" is live · ${n} ${n === 1 ? "person" : "people"} connected`;
-  $("hl-pw-hint").textContent = hostPassword ? " and the room password" : "";
+  const direct = hub.directCount;
+  $("hl-title").textContent = `"${hub.name}" is live · ${n} ${n === 1 ? "person" : "people"} connected${direct ? ` (${direct} directly)` : ""}`;
+  for (const el of document.querySelectorAll(".hl-pw")) el.textContent = hostPassword ? " and the room password" : "";
+  $("hl-invite").hidden = !hub.inviteCode;
+  $("hl-addr-t").firstChild!.textContent = hub.inviteCode ? "Or one of these addresses" : "Send teammates one of these addresses";
+  if (hub.inviteCode) {
+    $("hl-code").textContent = hub.inviteCode;
+    const up = hub.p2p.relaysUp;
+    $("hl-code-st").textContent = up ? `ready · ${up} relay${up === 1 ? "" : "s"}` : "reaching relays…";
+  }
+  renderUpnp();
   const addrs = await invoke<Addr[]>("local_addresses").catch(() => [] as Addr[]);
   const box = $("hl-addrs");
   box.replaceChildren();
@@ -223,6 +305,97 @@ async function renderHosting() {
     row.append(code, kind, copy);
     box.append(row);
   }
+}
+
+function copyButton(btn: HTMLElement, text: () => string) {
+  btn.onclick = () =>
+    navigator.clipboard.writeText(text()).then(
+      () => ((btn.textContent = "Copied"), setTimeout(() => (btn.textContent = "Copy"), 1500)),
+      () => (btn.textContent = "Select it"),
+    );
+}
+
+// ---------------------------------------------------------------- UPnP (D66)
+function renderUpnp() {
+  const out = $("hl-upnp-out");
+  const btn = $<HTMLButtonElement>("hl-upnp");
+  btn.textContent = upnp ? "Close the router port" : "Open my router to the internet (UPnP)";
+  if (!upnp) return;
+  out.hidden = false;
+  out.replaceChildren();
+  const row = document.createElement("div");
+  row.className = "addr";
+  const code = document.createElement("code");
+  const addr = upnp.port === DEFAULT_PORT ? upnp.ip : `${upnp.ip}:${upnp.port}`;
+  code.textContent = addr;
+  const kind = document.createElement("span");
+  kind.className = "kind";
+  kind.textContent = "Internet (router port open)";
+  const copy = document.createElement("button");
+  copy.className = "small";
+  copy.textContent = "Copy";
+  copyButton(copy, () => addr);
+  row.append(code, kind, copy);
+  out.append(row);
+  if (!upnp.reachable) {
+    const w = document.createElement("div");
+    w.className = "err";
+    w.textContent = "Your router is itself behind your provider's network, so this address won't work from outside. Use the invite code or a VPN instead.";
+    out.append(w);
+  }
+}
+
+async function toggleUpnp() {
+  const btn = $<HTMLButtonElement>("hl-upnp");
+  const out = $("hl-upnp-out");
+  btn.disabled = true;
+  try {
+    if (upnp) {
+      await invoke("upnp_close");
+      upnp = null;
+      out.hidden = true;
+    } else {
+      btn.textContent = "Asking your router…";
+      upnp = await invoke<{ ip: string; port: number; reachable: boolean }>("upnp_open", { port: hub.port });
+    }
+  } catch (e) {
+    out.hidden = false;
+    out.replaceChildren();
+    const d = document.createElement("div");
+    d.className = "err";
+    d.textContent = String((e as Error)?.message ?? e);
+    out.append(d);
+  } finally {
+    btn.disabled = false;
+    renderUpnp();
+  }
+}
+
+// ---------------------------------------------------------------- manual codes, host side (D65)
+async function makeManual() {
+  const b = $<HTMLButtonElement>("hl-mk");
+  b.disabled = true;
+  b.textContent = "Making a code…";
+  try {
+    $<HTMLTextAreaElement>("hl-mcode").value = await hub.p2p.manualInvite();
+    $<HTMLTextAreaElement>("hl-mreply").value = "";
+    $("hl-mst").textContent = "";
+    $("hl-m").hidden = false;
+  } finally {
+    b.disabled = false;
+    b.textContent = "Make another code";
+  }
+}
+
+async function acceptManual() {
+  const st = $("hl-mst");
+  const r = await hub.p2p.manualReply($<HTMLTextAreaElement>("hl-mreply").value);
+  st.textContent =
+    r === "ok"
+      ? "Connecting… they appear in the room in a moment."
+      : r === "bad"
+        ? "That isn't a reply code (it starts with CCA1). Ask them to copy all of it."
+        : "That reply is for an older code, or was already used. Make a new code.";
 }
 
 // ---------------------------------------------------------------- status
@@ -262,13 +435,13 @@ function renderStatus() {
     if (!open) r = `Joining ${where} when Construct opens`;
     else if (conn.startsWith("live:")) {
       const n = Number(conn.slice(5));
-      r = `Live · ${where} · ${n} ${n === 1 ? "person" : "people"}`;
+      r = `Live · ${where} · ${n} ${n === 1 ? "person" : "people"}${room.url.startsWith("p2p:") && guest.state.startsWith("Connected (") ? ` · ${guest.state.slice(11, -1)}` : ""}`;
       dot = "ok";
     } else if (conn === "rejected" || conn === "error") {
       r = conn === "rejected" ? `Not let in to ${where} (see Construct)` : `Can't reach ${where}, retrying…`;
       dot = "err";
     } else {
-      r = `Connecting to ${where}…`;
+      r = room.url.startsWith("p2p:") && guest.state ? `${where}: ${guest.state}` : `Connecting to ${where}…`;
       dot = "warn";
     }
   }
@@ -313,7 +486,17 @@ async function boot() {
 
   $<HTMLInputElement>("h-name").value = cfg.host?.name ?? "";
   $<HTMLInputElement>("h-port").value = cfg.host?.port ? String(cfg.host.port) : "";
+  $<HTMLInputElement>("h-p2p").checked = cfg.host?.p2p !== false;
   $("h-go").onclick = () => void startHosting();
+  copyButton($("hl-code-copy"), () => hub.inviteCode);
+  $("hl-upnp").onclick = () => void toggleUpnp();
+  $("hl-mk").onclick = () => void makeManual();
+  copyButton($("hl-mcopy"), () => $<HTMLTextAreaElement>("hl-mcode").value);
+  $("hl-mgo").onclick = () => void acceptManual();
+  copyButton($("j-reply-copy"), () => $<HTMLTextAreaElement>("j-reply").value);
+  await guest.init();
+  guest.onStatus = () => renderStatus();
+  setInterval(() => void scanLan(), 5000);
   $("hl-stop").onclick = () => void stopHosting();
   $("hl-open").onclick = () => void invoke("open_editor");
   $("st-open").onclick = () => void invoke("open_editor");
@@ -332,6 +515,9 @@ async function boot() {
   renderStatus();
   if (!cfg.profile.name) name.focus();
 }
+
+// debug/test handle (tools/e2e-*.sh): the hosting hub and the direct-connection guest
+(window as unknown as { __cc: unknown }).__cc = { hub, guest };
 
 boot().catch((e) => {
   document.body.textContent = `Construct Collab couldn't start: ${String((e as Error)?.message ?? e)}`;

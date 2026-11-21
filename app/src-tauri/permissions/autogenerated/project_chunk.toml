@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-chunk"
+description = "Enables the project_chunk command without any pre-configured scope."
+commands.allow = ["project_chunk"]
+
+[[permission]]
+identifier = "deny-project-chunk"
+description = "Denies the project_chunk command without any pre-configured scope."
+commands.deny = ["project_chunk"]

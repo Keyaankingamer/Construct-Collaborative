@@ -284,3 +284,8 @@ blob.get / cp.available / resync.do
 - Layout slow-path poll: ≤ 2 ms per tick for 2 000 instances (measure; adapt the interval).
 - Event capture: debounce ≥ 150 ms after the last mutation; the copy round-trip per row is < 5 ms (measure in S5).
 - Blob uploads are chunked at 64 KB, content-addressed, and de-duplicated.
+
+## Connections (owner round 11, v0.4.0; HANDOFF D65–D67)
+- **Address** (unchanged): the editor's room connection is a WebSocket owned by the app's native side (`net_connect`) to the host app's socket server (port 47800), whose frames go to `RoomCore` in the host's home window (`app/web/hub.ts`). Optional UPnP mapping of that port (`upnp_open`).
+- **Direct** (`p2p:<invite code>` or `p2p:manual:<id>`): the native side hands the editor's frames to the guest's home window (`cc://p2p` events / `p2p_event` command). The home window holds an `RTCPeerConnection` + one ordered data channel to the host's home window (`app/web/p2pguest.ts` / `p2phost.ts`), where `Hub.attachPeer` treats it as one more connection (`p<n>` ids). Same room protocol; framing in `app/web/p2putil.ts`; the project file is streamed by the hub from `project_chunk`. Signalling: encrypted ephemeral Nostr events through public relays (`app/web/signal.ts`), or two codes swapped by hand.
+- **Discovery** (LAN): UDP broadcast "CCDISCOVER1" on port 47801, answered by a hosting app (`lan_announce` / `lan_scan`).

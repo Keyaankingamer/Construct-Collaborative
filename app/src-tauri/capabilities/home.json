@@ -8,6 +8,7 @@
     "allow-get-config", "allow-set-config", "allow-app-state", "allow-set-room", "allow-leave-room",
     "allow-get-room", "allow-get-editor-status", "allow-show-home", "allow-open-editor",
     "allow-host-start", "allow-host-send", "allow-host-drop", "allow-host-stop", "allow-host-port",
-    "allow-room-load", "allow-room-save", "allow-room-forget", "allow-local-addresses"
+    "allow-room-load", "allow-room-save", "allow-room-forget", "allow-local-addresses",
+    "allow-p2p-event", "allow-project-chunk", "allow-upnp-open", "allow-upnp-close", "allow-lan-announce", "allow-lan-scan"
   ]
 }

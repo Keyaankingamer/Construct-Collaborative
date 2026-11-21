@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upnp-open"
+description = "Enables the upnp_open command without any pre-configured scope."
+commands.allow = ["upnp_open"]
+
+[[permission]]
+identifier = "deny-upnp-open"
+description = "Denies the upnp_open command without any pre-configured scope."
+commands.deny = ["upnp_open"]
