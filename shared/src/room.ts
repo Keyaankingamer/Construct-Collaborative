@@ -374,9 +374,26 @@ export class RoomCore {
   private append(sid: string, op: Op, clientOpId?: string): Out[] {
     const seq = ++this.head;
     this.changes++;
-    this.log.push({ seq, sessionId: sid, clientOpId, op });
+    this.log.push({ seq, sessionId: sid, clientOpId, op: this.coalesce(op) });
     if (this.log.length > this.opts.logLimit) this.log.splice(0, this.log.length - this.opts.logLimit);
     return [{ target: { all: true }, msg: { t: "op", seq, sessionId: sid, clientOpId, op } }];
+  }
+
+  /** D60: live drags send a move per frame. In the log (what late joiners replay), successive moves
+   *  of one object collapse into the newest entry, so they don't push older changes out. Only a move
+   *  directly after the same object's previous move (nothing else about it in between) merges. */
+  private coalesce(op: Op): Op {
+    if (op.k !== "inst.transform") return op;
+    for (let i = this.log.length - 1, n = 0; i >= 0 && n < 64; i--, n++) {
+      const e = this.log[i].op as Op & { gid?: string };
+      if (e.gid !== op.gid) continue;
+      if (e.k === "inst.transform" && e.layout === op.layout) {
+        this.log.splice(i, 1);
+        return { ...op, t: { ...e.t, ...op.t } };
+      }
+      break;
+    }
+    return op;
   }
 
   private onLockAcquire(sid: string, key: string, ttlMs: number, now: number): Out[] {

@@ -100,18 +100,23 @@ export class ProjectFileSync {
       if (e.isTrusted && (e.target as Element | null)?.closest?.(SEL.codeEditor)) this.lastCodeKey = performance.now();
     }, true);
     // The open script, often: live typing.
-    every(600, () => {
+    every(200, () => {
       const open = activeScriptEditor();
-      // Once typing pauses (0.8 s): each version sent is a blob the room keeps.
-      if (open && !this.busy && this.known.get(open.name)?.kind === "script" && performance.now() - this.lastCodeKey > 800) quiet(this.poll(open.name));
+      // Once typing pauses (0.4 s, D60: was 0.8 s): each version sent is a blob the room keeps.
+      if (open && !this.busy && this.known.get(open.name)?.kind === "script" && performance.now() - this.lastCodeKey > 400) quiet(this.poll(open.name));
     });
     client.on("op", (op, sid) => {
       if ((op.k === "file.put" || op.k === "file.delete") && sid !== client.sessionId) quiet(this.applyRemote(op, client.members.get(sid)?.user.name ?? "A collaborator"));
     });
+    // A reconnect: start over (a project change is caught by projectKey in poll). "live" is also
+    // re-announced on profile updates, which used to lose changes made just before.
+    let wasLive = false;
     client.on("status", (s) => {
-      if (s === "live") this.reset();
+      if (s === "live" && !wasLive) this.reset();
+      wasLive = s === "live";
     });
-    every(2500, () => quiet(this.poll()));
+    // D60: new / deleted files every 0.8 s (the list is cheap); known files' contents in turns.
+    every(800, () => quiet(this.poll(undefined, ++this.round % 3 === 0)));
   }
 
   /** A different project was opened: take a new baseline (send nothing for what's already there). */
@@ -120,8 +125,11 @@ export class ProjectFileSync {
     this.baselined = false;
   }
 
-  /** Check the files (or just `only`) and send what changed. */
-  private async poll(only?: string) {
+  private round = 0;
+
+  /** Check the files (or just `only`) and send what changed; `contents`: also a batch of known
+   *  files' contents (blobs are fetched to compare). */
+  private async poll(only?: string, contents = true) {
     if (this.busy) return;
     const sdk = getSdk();
     if (!sdk || !this.client.live) return;
@@ -138,11 +146,11 @@ export class ProjectFileSync {
       const seen = new Set<string>(list.map((x) => x.name));
       // New files every time; known ones a batch per poll (their blobs are fetched to compare sizes).
       const batch = new Set(list.filter((_, i) => (i - this.cursor + list.length) % list.length < CHECK_PER_POLL).map((x) => x.name));
-      this.cursor = list.length ? (this.cursor + CHECK_PER_POLL) % list.length : 0;
+      if (contents) this.cursor = list.length ? (this.cursor + CHECK_PER_POLL) % list.length : 0;
       for (const { name, kind } of list) {
         if (this.applying.has(name)) continue;
         if (only !== undefined && name !== only) continue;
-        if (only === undefined && this.baselined && this.known.has(name) && !batch.has(name)) continue;
+        if (only === undefined && this.baselined && this.known.has(name) && (!contents || !batch.has(name))) continue;
         const f = sdk.project.GetProjectFileByName(name);
         if (!f) continue;
         const blob = await f.GetBlob();

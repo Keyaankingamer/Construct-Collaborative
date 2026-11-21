@@ -12,7 +12,7 @@ import { findLayoutPane, getActiveDoc, getObjectTypeNames } from "../editor.js";
 import { activeLayoutView, layerZOrder, layoutHasSelection, selectedInstances, setLayerZOrder, type SdkLayoutView } from "../editorInternals.js";
 import type { UI } from "../ui/ui.js";
 import { cursorEl } from "./eventsheet.js";
-import { getSdk, type SdkBridge, type SdkLayer, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
+import { getSdk, typeReady, type SdkBridge, type SdkLayer, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
 import { InstanceTracker, zOrderChanged, type TrackedInst } from "./instances.js";
 import { probeActiveLayout } from "./layoutProbe.js";
 import { ViewGeometry } from "./viewGeometry.js";
@@ -72,6 +72,10 @@ export class LayoutSync {
   private lastConflictToast = 0;
   private pointerDown = false;
   private lastPoll = 0;
+  /** a full scan is due at this time (the user just did something: D60) */
+  private dirtyAt = 0;
+  /** read the selected instances every frame until then (a key held, a gizmo…) */
+  private hotUntil = 0;
   private lastLayoutInput = 0;
   /** object types whose GetAllInstances throws (single-global plugins): skipped when scanning */
   private noInstances = new Set<string>();
@@ -123,7 +127,7 @@ export class LayoutSync {
   private installCursor() {
     const send = throttle((layout: string, x: number, y: number) => {
       this.client.setPresence({ cursor: { space: "layout", layout, x, y } });
-    }, 50);
+    }, 25);
     const onMove = async (e: PointerEvent) => {
       if (!health.enabled("layout")) return;
       const t = e.target as Element;
@@ -133,6 +137,18 @@ export class LayoutSync {
       const layout = pane.querySelector(SEL.paneCaptionText)?.textContent?.trim();
       if (!layout) return;
       const cx = e.clientX, cy = e.clientY;
+      // D60: Construct's own mapping, no waiting for its status bar to update.
+      const exact = this.clientToLayout(layout, cx, cy);
+      if (exact && this.client.live) {
+        this.lastLayoutInput = performance.now();
+        send(layout, exact.x, exact.y);
+        const d = this.drag;
+        if (d && d.layout === layout && d.box && (d.sent || isDrag(d.cx, d.cy, cx, cy))) {
+          d.sent = true;
+          sendBox(layout, d.lx, d.ly, exact.x, exact.y);
+        }
+        return;
+      }
       await nextFrame(); // let Construct update its status bar
       const st = this.statusOf(pane);
       if (!Number.isFinite(st.lx)) {
@@ -170,13 +186,26 @@ export class LayoutSync {
     };
     const sendBox = throttle((layout: string, x1: number, y1: number, x2: number, y2: number) => {
       if (this.drag?.sent) this.client.setPresence({ marquee: { layout, x1, y1, x2, y2 } });
-    }, 50);
+    }, 25);
     const endDrag = () => {
       const d = this.drag;
       this.drag = null;
       // after the throttle's last call, so the box doesn't come back
       if (d?.sent) setTimeout(() => this.client.setPresence({ marquee: null }), 60);
     };
+    // D60: what the user does is sent at once, not at the next poll. A press, key, wheel or value
+    // change asks for a full scan on the next frame (Construct has applied it by then); keys and
+    // presses also read the selected instances every frame for a moment (nudges, held keys).
+    const soon = (hot: number) => (e: Event) => {
+      if (!e.isTrusted) return;
+      // Typing in a text box changes nothing on the layout until it's committed ("change").
+      if (e.type.startsWith("key") && (e.target as Element | null)?.closest?.("input, textarea, [contenteditable], .monaco-editor")) return;
+      const now = performance.now();
+      this.dirtyAt = this.dirtyAt ? Math.min(this.dirtyAt, now + 16) : now + 16;
+      if (hot) this.hotUntil = Math.max(this.hotUntil, now + hot);
+    };
+    for (const t of ["pointerup", "keyup", "change"]) document.addEventListener(t, soon(0), { capture: true, passive: true });
+    document.addEventListener("keydown", soon(400), { capture: true, passive: true });
     document.addEventListener("pointermove", (e) => quiet(onMove(e)), { passive: true });
     document.addEventListener("wheel", (e) => quiet(onMove(e as unknown as PointerEvent)), { passive: true });
     document.addEventListener("pointerdown", (e) => {
@@ -189,7 +218,8 @@ export class LayoutSync {
       const pane = area.closest(SEL.layoutPane);
       const layout = pane?.querySelector(SEL.paneCaptionText)?.textContent?.trim();
       if (!pane || !layout) return;
-      const st = this.statusOf(pane);
+      const exact = this.clientToLayout(layout, e.clientX, e.clientY);
+      const st = exact ? { lx: exact.x, ly: exact.y, zoom: this.view.get(layout)?.zoom ?? NaN } : this.statusOf(pane);
       if (!Number.isFinite(st.lx)) return;
       const d = (this.drag = { layout, lx: st.lx, ly: st.ly, cx: e.clientX, cy: e.clientY, box: null as boolean | null, sent: false });
       quiet(this.classifyDrag(d, st.zoom));
@@ -452,23 +482,21 @@ export class LayoutSync {
     const doc = getActiveDoc();
     if (!sdk || !this.client.live || !doc || doc.kind !== "layout" || !health.enabled("layout")) return;
     const now = performance.now();
-    // Fast while the user is working on the layout, slow otherwise (big projects: every type is scanned).
+    // D60 hot path: while the user presses on the layout or holds a key, the selected instances
+    // are read every frame and their changes sent at once (a full scan reads every instance).
+    if (this.pointerDown || now < this.hotUntil) this.fastScan(sdk, doc.name);
+    // Full scans: right after the user did something, else every 250 ms while they work on the
+    // layout and every 500 ms otherwise (catches remote-driven and other changes).
     const busy = this.pointerDown || now - this.lastLayoutInput < 1500;
-    if (now - this.lastPoll < (this.pointerDown ? 60 : busy ? 250 : 1000)) return;
+    const due = (this.dirtyAt && now >= this.dirtyAt) || now - this.lastPoll >= (busy ? 250 : 500);
+    if (!due) return;
+    this.dirtyAt = 0;
     this.lastPoll = now;
 
-    // selection presence: quad of the selected instance
     const uid = this.selectedUid();
     this.mySelUid = uid;
     const inst = uid !== null ? (sdk.project.GetInstanceByUID(uid) as SdkWorldInstance | null) : null;
-    const quad = inst?.GetQuad ? quadArr(inst) : null;
-    const z = inst ? zOf(inst) : 0;
-    const layerName = inst?.GetLayer?.()?.GetName() ?? "";
-    const selKey = JSON.stringify([doc.name, uid, quad, z, layerName]);
-    if (selKey !== this.lastSelKey) {
-      this.lastSelKey = selKey;
-      this.client.setPresence({ selLayout: inst && quad ? { layout: doc.name, uids: [uid!], quads: [quad], zs: [z], layers: [layerName] } : null });
-    }
+    this.shareSelection(doc.name, uid !== null ? selectedInstances() ?? (inst ? [inst] : []) : []);
 
     // create / delete / transform diff for the active layout
     if (!findLayoutPane(doc.name)) return;
@@ -749,6 +777,47 @@ export class LayoutSync {
     this.ui.banner("inst-pending", null);
   }
 
+  /** Every frame while the user drags / nudges: only the selected instances (D60). */
+  private fastScan(sdk: SdkBridge, layout: string) {
+    const sel = selectedInstances() ?? (this.mySelUid !== null ? [sdk.project.GetInstanceByUID(this.mySelUid) as SdkWorldInstance | null].filter((x): x is SdkWorldInstance => !!x) : []);
+    if (!sel.length) return;
+    const list: TrackedInst[] = [];
+    for (const i of sel.slice(0, 300)) {
+      try {
+        if (i.GetLayout()?.GetName() !== layout) continue;
+        list.push({ uid: i.GetUID(), layout, layer: i.GetLayer?.()?.GetName() ?? "", objectType: i.GetObjectType().GetName(), t: readT(i) });
+      } catch { /* deleted meanwhile */ }
+    }
+    for (const op of this.tracker.scanSome(layout, list)) this.client.submit(op);
+    this.shareSelection(layout, sel);
+  }
+
+  /** Selection presence: the selected instances' quads (others draw a box for each). */
+  private shareSelection(layout: string, sel: SdkWorldInstance[]) {
+    const uids: number[] = [], quads: number[][] = [], zs: number[] = [], layers: string[] = [];
+    for (const i of sel.slice(0, 50)) {
+      const q = quadArr(i);
+      if (!q) continue;
+      uids.push(i.GetUID());
+      quads.push(q);
+      zs.push(zOf(i));
+      layers.push(i.GetLayer?.()?.GetName() ?? "");
+    }
+    const key = JSON.stringify([layout, uids, quads, zs, layers]);
+    if (key === this.lastSelKey) return;
+    this.lastSelKey = key;
+    this.client.setPresence({ selLayout: uids.length ? { layout, uids, quads, zs, layers } : null });
+  }
+
+  /** Screen → layout point through Construct's own mapping (2D view), or null. */
+  private clientToLayout(layout: string, cx: number, cy: number): { x: number; y: number } | null {
+    const v = this.view.get(layout);
+    if (!v?.api || v.api.mode !== "2d") return null;
+    const a = this.toClient(layout, 0, 0), b = this.toClient(layout, 1000, 1000);
+    if (!a || !b || b.x === a.x || b.y === a.y) return null;
+    return { x: ((cx - a.x) * 1000) / (b.x - a.x), y: ((cy - a.y) * 1000) / (b.y - a.y) };
+  }
+
   /** Send local layout changes now instead of at the next poll (sync-before-preview). */
   flushLocal() {
     this.lastPoll = 0;
@@ -764,7 +833,7 @@ export class LayoutSync {
     const existing = this.tracker.uidOf(op.gid);
     if (existing !== null && sdk.project.GetInstanceByUID(existing)) return;
     const ot = sdk.project.GetObjectTypeByName(op.objectType);
-    if (!ot?.CreateWorldInstance) {
+    if (!ot?.CreateWorldInstance || !typeReady(op.objectType)) {
       // A new object type comes as its own op, possibly just after its first instance (D56).
       const since = this.typeWait.get(op.gid) ?? Date.now();
       this.typeWait.set(op.gid, since);
@@ -811,7 +880,7 @@ export class LayoutSync {
     if (!this.pendingCreates.length) return;
     const sdk = getSdk();
     if (!sdk) return;
-    const ready = this.pendingCreates.filter((p) => this.layouts.has(p.op.layout) && (sdk.project.GetObjectTypeByName(p.op.objectType) || Date.now() - (this.typeWait.get(p.op.gid) ?? 0) > 30_000));
+    const ready = this.pendingCreates.filter((p) => this.layouts.has(p.op.layout) && (typeReady(p.op.objectType) || Date.now() - (this.typeWait.get(p.op.gid) ?? 0) > 30_000));
     if (!ready.length) return;
     this.pendingCreates = this.pendingCreates.filter((p) => !ready.includes(p));
     for (const p of ready) this.applyCreate(sdk, p.op, p.who);

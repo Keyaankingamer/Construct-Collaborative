@@ -96,6 +96,26 @@ describe("RoomCore ops", () => {
     room.handle("A", { t: "lock.acquire", key: "img:Player" }, 0);
     expect(room.handle("A", { t: "op", clientOpId: "y", baseSeq: 0, op }, 0)[0].msg.t).toBe("op");
   });
+  it("collapses successive moves of one object in the log, not other changes (D60)", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    const mv = (gid: string, t: Record<string, number>, id: string) =>
+      room.handle("A", { t: "op", clientOpId: id, baseSeq: 0, op: { k: "inst.transform", layout: "L", gid, t } }, 0);
+    const out = mv("g1", { x: 1, y: 1 }, "1");
+    expect((out[0].msg as any).op.t).toEqual({ x: 1, y: 1 }); // broadcast as sent
+    mv("g1", { x: 2 }, "2");
+    mv("g2", { x: 9 }, "3");
+    mv("g1", { x: 3 }, "4");
+    room.handle("A", { t: "op", clientOpId: "5", baseSeq: 0, op: { k: "inst.layer", layout: "L", gid: "g1", layer: "B" } }, 0);
+    mv("g1", { x: 4 }, "6");
+    const log = room.exportState().log.map((e) => e.op as any);
+    expect(log.map((o) => `${o.k}:${o.gid}:${JSON.stringify(o.t ?? o.layer)}`)).toEqual([
+      'inst.transform:g2:{"x":9}',
+      'inst.transform:g1:{"x":3,"y":1}', // 1 → 2 → 3 merged, y kept
+      'inst.layer:g1:"B"',
+      'inst.transform:g1:{"x":4}', // after another change: kept apart
+    ]);
+  });
   it("replays missed ops on reconnect", () => {
     const room = new RoomCore();
     join(room, "A");

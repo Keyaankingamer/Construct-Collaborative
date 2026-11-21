@@ -482,3 +482,9 @@ Supersedes the "assumed / unverified" items of the section above.
   - A family's item has class `family parentItem` (its members are listed under it, as `objectType` items).
   - Setting a tree item's inline name box from code and pressing Enter renamed an object type to ".". The Properties bar "Name" row works.
 - 📘 **Manual, Layout View:** hierarchy, meshes, Z order bar (paid), wrap selection, lock, align, drag-drop images / SVG / 3D models.
+
+## Owner round 9 findings (2026-11-21, r506.4, two app copies)
+- ✅ **`IProject.CreateObjectType` registers the type before it resolves.** `GetObjectTypeByName` finds it while its default image is still loading. `CreateWorldInstance` in that window crashes the editor: first "object type has no animations" (Instances Bar), then "animation frame has no content" when the instance is drawn. Wait for the promise.
+- ✅ **Construct keeps deleted instances in the internal layer array** (`window.Pv`, from a deleted object type). The same one can appear twice, and its UID can be reused by a new instance. Compare `SDK.IObjectInstance.mji(project.GetInstanceByUID(uid))` with the array entry.
+- ✅ **Layout view events:** `layoutviewinstancesmoved / resized / rotated` (layoutView.js) are dispatched through `app.ewt` at the end of a gesture (pointer up). `objectinstanceaddchild / removechild / removefromparent` exist for the scene graph. Not used: reading the selected instances every frame is sooner.
+- ✅ **Timing (same machine):** an op takes ~6 ms from the sender's `submit` to the receiver's handler; a synthetic CDP mouse drag delivers a move every ~32 ms.

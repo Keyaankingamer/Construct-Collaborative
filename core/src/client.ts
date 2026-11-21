@@ -294,9 +294,14 @@ export class CollabClient {
     this.presencePatch = { ...(this.presencePatch ?? {}), ...patch };
     if (!this.live) return;
     if (urgent) return this.flushPresence();
-    if (!this.presenceTimer) this.presenceTimer = setTimeout(() => this.flushPresence(), 50);
+    // D60: at most one presence message per 25 ms, the first one at once (was always 50 ms late).
+    const wait = 25 - (performance.now() - this.lastPresenceAt);
+    if (wait <= 0) return this.flushPresence();
+    if (!this.presenceTimer) this.presenceTimer = setTimeout(() => this.flushPresence(), wait);
   }
+  private lastPresenceAt = 0;
   private flushPresence() {
+    this.lastPresenceAt = performance.now();
     if (this.presenceTimer) clearTimeout(this.presenceTimer);
     this.presenceTimer = null;
     if (!this.presencePatch || !this.live) return;

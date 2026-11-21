@@ -144,7 +144,7 @@ export function log(...a: unknown[]) {
 export class Smoother {
   private pts = new Map<string, { x: number; y: number; t: number }>();
   constructor(
-    private tauMs = 45,
+    private tauMs = 30,
     private snapPx = 600,
   ) {}
   step(key: string, x: number, y: number, now = performance.now()): { x: number; y: number } {

@@ -12,7 +12,7 @@
 //    Send to top / bottom of layer" calls), `app.Vlt(list, "topOfLayer")` tells the bars.
 //  - An object type's plugin ID: `SDK.IObjectType.mji(type).Gh().p.Jbe` (its plugin's info; "Text",
 //    "Sprite", "TiledBg"…), what `IProject.CreateObjectType(pluginId, name)` takes.
-import type { SdkLayer, SdkLayout, SdkObjectType, SdkWorldInstance } from "./sdk.js";
+import { getSdk, type SdkLayer, type SdkLayout, type SdkObjectType, type SdkWorldInstance } from "./sdk.js";
 
 interface SelectTool { Knt(): boolean; Xrt(): void }
 interface InternalLayoutView { Cnt(): SelectTool }
@@ -161,9 +161,18 @@ export function layerZOrder(layer: SdkLayer, hasInstances: boolean): SdkWorldIns
   const arr = instArray(L);
   if (!arr) return hasInstances ? null : [];
   const out: SdkWorldInstance[] = [];
+  const project = getSdk()?.project;
+  const seen = new Set<number>();
   for (const i of arr) {
     const w = wrap(i);
     if (!w) return null;
+    // Construct keeps deleted instances (e.g. of a deleted object type) in the layer for undo, and
+    // the same one can be listed twice: only live, distinct instances count.
+    // A deleted instance's UID can be reused by a new one: compare the instance itself.
+    const uid = w.GetUID();
+    const live = project?.GetInstanceByUID(uid);
+    if (seen.has(uid) || (project && (!live || W().SDK?.IObjectInstance?.mji?.(live) !== i))) continue;
+    seen.add(uid);
     out.push(w);
   }
   return out;

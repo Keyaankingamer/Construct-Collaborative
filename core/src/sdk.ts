@@ -103,6 +103,19 @@ export interface SdkBridge {
   version: string;
 }
 
+/** Object types still being created through IProject.CreateObjectType. Construct can already find
+ *  them by name, but an instance made before it finishes (its default image loads first) crashes
+ *  the editor ("object type has no animations" / "animation frame has no content", verified r506.4). */
+const creatingTypes = new Set<string>();
+export function typeCreating(name: string, on: boolean) {
+  if (on) creatingTypes.add(name);
+  else creatingTypes.delete(name);
+}
+/** The type exists and is safe to make instances of / give images to. */
+export function typeReady(name: string): boolean {
+  return !creatingTypes.has(name) && !!getSdk()?.project.GetObjectTypeByName(name);
+}
+
 export function getSdk(): SdkBridge | null {
   const b = (globalThis as { __constructCollabSDK?: SdkBridge }).__constructCollabSDK;
   return b?.project ? b : null;

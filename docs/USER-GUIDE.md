@@ -45,6 +45,8 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.3.12:** moving, nudging, selecting and editing objects reaches everyone almost instantly (about 10–30 ms on a fast network; drags follow the mouse).
+
 **0.3.11:**
 - adding, renaming or deleting an object type or family, family members and containers reach everyone live: no project re-download (as long as everyone's project has the Construct Collab object);
 - Z elevation, 3D depth and rotation, origin and Z order (send to top / bottom) sync;

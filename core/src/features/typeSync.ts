@@ -15,7 +15,7 @@ import { SEL } from "../selectors.js";
 import { every, isShown, log, quiet, sleep } from "../dom.js";
 import { clickTreeItem } from "./settingsScope.js";
 import { controlValue, rowLabel, setControl } from "./propsRows.js";
-import { getSdk, type SdkObjectType } from "../sdk.js";
+import { getSdk, typeCreating, type SdkObjectType } from "../sdk.js";
 import { pluginIdOf } from "../editorInternals.js";
 import { projectKey } from "../editor.js";
 import type { ImageLocks } from "./images.js";
@@ -68,8 +68,8 @@ export class TypeSync {
       if (sid === client.sessionId || !op.k.startsWith("type.") || op.k === "type.ivars" || op.k === "type.components") return;
       quiet(this.apply(op as TypeOp | ContainersOp, client.memberName(sid)));
     });
-    every(1500, () => this.tick());
-    every(500, () => quiet(this.runRenames()));
+    every(400, () => this.tick()); // D60: was 1.5 s (a change is sent after two equal checks)
+    every(200, () => quiet(this.runRenames()));
   }
 
   /** A different project: start over. */
@@ -215,7 +215,12 @@ export class TypeSync {
     try {
       if (op.k === "type.create") {
         if (p.GetObjectClassByName?.(op.name)) return;
-        await p.CreateObjectType?.(op.pluginId, op.name);
+        typeCreating(op.name, true);
+        try {
+          await p.CreateObjectType?.(op.pluginId, op.name);
+        } finally {
+          typeCreating(op.name, false);
+        }
         const made = p.GetObjectTypeByName(op.name);
         if (!made) throw new Error(`created under another name`);
         this.base?.types.add(op.name); // ours now: not a local change to send back

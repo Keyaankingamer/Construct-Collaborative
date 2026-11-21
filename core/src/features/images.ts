@@ -7,7 +7,7 @@ import { SEL } from "../selectors.js";
 import { every, log, quiet, synthKey } from "../dom.js";
 import { health } from "../health.js";
 import type { UI } from "../ui/ui.js";
-import { getSdk, type SdkAnimation, type SdkAnimationFrame, type SdkObjectType } from "../sdk.js";
+import { getSdk, typeReady, type SdkAnimation, type SdkAnimationFrame, type SdkObjectType } from "../sdk.js";
 
 /** Detects an open animations/image editor and returns the object type name it edits. */
 export function detectImageEditor(): { el: Element; typeName: string } | null {
@@ -123,10 +123,8 @@ export class ImageLocks {
     if (!sdk) return;
     let ot = sdk.project.GetObjectTypeByName(op.objectType);
     // A new type's images can arrive just before the type itself (D56): wait a little for it.
-    for (let i = 0; i < 60 && !ot; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      ot = sdk.project.GetObjectTypeByName(op.objectType);
-    }
+    for (let i = 0; i < 120 && !typeReady(op.objectType); i++) await new Promise((r) => setTimeout(r, 250));
+    ot = typeReady(op.objectType) ? sdk.project.GetObjectTypeByName(op.objectType) : null;
     if (!ot) return;
     try {
       await applyAnimations(ot, op.animations, (h) => this.client.getBlob(h));

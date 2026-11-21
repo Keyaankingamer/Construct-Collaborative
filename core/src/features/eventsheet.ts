@@ -90,7 +90,8 @@ export class EventSheetSync {
       const st = this.sheets.get(name);
       if (!st || st.root !== root) {
         st?.observer.disconnect();
-        const later = debounce(() => this.onMutation(name), 120);
+        // D60: 40 ms after Construct stops changing the rows (was 120 ms)
+        const later = debounce(() => this.onMutation(name), 40);
         const state: SheetState = { tree: parseContainer(root), observer: null as unknown as MutationObserver, root, dirty: false };
         state.observer = new MutationObserver(() => {
           state.dirty = true;
@@ -131,7 +132,7 @@ export class EventSheetSync {
     }
     if (this.anyDialogOpen()) {
       // wait until the user finishes the dialog
-      setTimeout(() => this.onMutation(name), 300);
+      setTimeout(() => this.onMutation(name), 100);
       return;
     }
     const neu = parseContainer(st.root);
@@ -292,6 +293,9 @@ export class EventSheetSync {
       this.ui.banner(`q:${sheet}`, null);
     }
     if (color) for (const p of flashed) this.flash(sheet, p, color);
+    // Changes that arrived while this batch finished: apply them now, not at the next sheet scan
+    // (up to 700 ms later).
+    if (this.queue.get(sheet)?.length) quiet(this.flushQueue(sheet, sid));
   }
 
   private async applyOp(body: Element, root: Element, op: EventOp): Promise<boolean> {
@@ -475,7 +479,7 @@ export class EventSheetSync {
   private installCursor() {
     const send = throttle((sheet: string, path: Path | null, fx: number, fy: number) => {
       this.client.setPresence({ cursor: { space: "eventsheet", sheet, path, fx, fy } });
-    }, 50);
+    }, 25);
     let pending: PointerEvent | null = null;
     document.addEventListener(
       "pointermove",

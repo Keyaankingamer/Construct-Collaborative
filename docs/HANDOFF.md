@@ -45,6 +45,23 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 9 (2026-11-21, 0.3.12): speed.** Layout changes now go out when the user acts, not at the next poll (D60). Measured with two copies, from Alice's input to Bob receiving it:
+
+| Change | Before | After |
+|---|---|---|
+| Keyboard nudge | ~0.7 s (1 s poll) | 11 ms |
+| Selection box | up to 250 ms | 22 ms |
+| Properties bar edit | up to 250 ms | 27 ms |
+| Drag | an update every 60 ms | one per mouse move (59 for 60 moves, median 32 ms) |
+| Event sheet row | — | 57 ms |
+| First settings replay after opening a layout | 1.1 s | 32 ms |
+
+Also fixed:
+- an editor crash when a new Sprite type's instance arrived before the type had finished being created (D61);
+- deleted instances in Z order (D61).
+
+143 tests, lint and typecheck pass. Installer: `dist/Construct Collab_0.3.12_x64-setup.exe`.
+
 **Owner round 8 (2026-11-19, 0.3.11):** object and layout sync now covers everything the editor SDK or Construct's own code can reach. Verified with two copies:
 - object types, families and containers sync live without re-downloading the project (D56);
 - Z elevation, 3D depth, 3D rotation and origin (D57);
@@ -193,6 +210,8 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D57 | **Full transform.** Besides x, y, size, angle and opacity: own Z elevation (`GetZ`/`SetZ`), 3D depth, 3D rotation (quaternion) and origin; each setter is tried on its own (2D objects refuse depth). r506.4's `SetQuaternion(x, y, z, w)` throws "t is not iterable" (it hands the numbers to a function that wants one array), so the array form is the fallback. Z elevation edits were dropped before: the Position row is skipped by the Properties bar replay, and Z wasn't in the transform. A remote create whose `CreateWorldInstance` throws after making the instance (3D Shape) now finds and maps the new instance. Before, that looped: 18 boxes in seconds | Owner request; live test | — |
 | D58 | **Z order syncs** (`inst.zorder`: a layer's instances bottom → top). It's read from the internal layer's instance array, found by its contents. Sent when the relative order of known instances changes, or a new one isn't on top. Applied with Construct's own "send to top / bottom of layer" (`Flt` / `Nlt`), moving as few instances as possible. Construct re-sorts a layer by Z elevation, so instances at different Z keep that order | Owner request; no SDK for it | The Z Order bar (paid plans only) |
 | D59 | **Edits with several objects selected sync to all of them.** The Properties bar edits every selected instance at once. A row change is now sent for each one (the layout view's selection, D52), and plugin-property changes are compared per selected instance. Before, only the one the Properties bar named was changed for others | Live test | — |
+| D60 | **Instant, input-driven sync.** Layout: a trusted press, release, key, wheel or value change asks for a full scan on the next frame. While a press or held key lasts, only the selected instances are read every frame and their changes sent at once (`fastScan`, `InstanceTracker.scanSome`). Background full scans every 250 ms while busy, 500 ms otherwise (were 60 / 250 / 1000 ms for everything). Typing in text boxes doesn't trigger scans (its "change" does). Selection presence covers every selected instance. The room's log merges an object's successive moves into one entry (`RoomCore.coalesce`), so frame-rate drags don't push older history out. Cursors and box selections use Construct's own mapping synchronously (no frame wait for its status bar), throttled to 25 ms; presence is sent at once if none went in the last 25 ms (was always 50 ms late). Cursor smoothing time constant 30 ms. Other timers: event sheet edits 40 ms after the rows settle (was 120), and a changes batch arriving during an apply is applied right after (was the next 700 ms sheet scan); settings queue 150 ms; object types checked every 400 ms; host project check 1 s; scripts after 0.4 s idle, checked every 200 ms; project file list every 0.8 s with contents in turns. The invisible Instances Bar opens ahead of time once the user pauses, so the first settings replay doesn't wait for it. Project files no longer reset on "live" re-announcements | Owner: "as instant and fast as possible… if this requires reworks so be it" | Construct's internal change events (they fire at the end of gestures, no faster than this) |
+| D61 | **Safety for live types and Z order.** `CreateObjectType` makes a type findable by name before its default image has loaded. An instance made in that window crashes the editor ("object type has no animations" / "animation frame has no content"; this happened when a new Sprite's first instance arrived before its type). Types being created are now tracked (`typeCreating` / `typeReady` in sdk.ts), and instance creates and images wait for them. Z order skips instances Construct keeps in a layer after they're deleted (for undo): sometimes listed twice, and their UID can be reused by a new instance, so the instance itself is compared | Live test (crash reproduced and fixed) | — |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -257,7 +276,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner crash report: "expected HTML element" when a project opens with someone connected (0.3.9). Reproduced and fixed live 2026-11-19.
 - [x] Owner round 7 (0.3.10): exact selection boxes (D53), selections kept after replays (D54), tilemaps sent during the stroke (D51), event paste needing the sheet active, room tier (D55). Verified live 2026-11-19.
 - [x] Owner round 8 (0.3.11): object types / families / containers live (D56), full transform (D57), Z order (D58), multi-selection edits (D59). Verified live 2026-11-19.
-- [ ] Owner retest of 0.3.11 (round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Owner round 9 (0.3.12): instant input-driven layout sync, per-frame drags, room log merging, faster timers (D60); type-creation crash and Z order fixes (D61). Verified live 2026-11-21.
+- [ ] Owner retest of 0.3.12 (round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
@@ -375,6 +395,30 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-21 · Owner round 9 (Claude Opus 5.5), v0.3.12: speed
+- **Owner:** make everything that syncs as instant as possible, with reworks if needed.
+- **Mapped every timer and path.** The network was never the bottleneck (~6 ms on one machine); waiting for the next poll was.
+- **Built:**
+  - D60 input-driven scans, a per-frame hot path, room log merging, synchronous cursor mapping, leading-edge presence, shorter timers, and the Instances Bar opened ahead of time;
+  - `tools/slowdrag.mjs` was already there; added scratch measurement scripts (same-machine clock, from Alice's real input to Bob receiving it).
+- **Measured after vs before:**
+  - nudge 11 ms (was ~0.7 s);
+  - selection box 22 ms;
+  - Properties bar opacity 27 ms;
+  - drag: one update per mouse move (59/60, median 32 ms, the test's input rate);
+  - event row 57 ms;
+  - new object type ~0.5 s;
+  - first settings replay 32 ms (was 1.1 s).
+- **Found and fixed:**
+  - Bob's editor crashed ("animation frame has no content") when a new Sprite's first instance was made while its type was still being created (D61). Reproduced in isolation: making an instance of a type found by name before `CreateObjectType` resolved crashed Construct.
+  - Z order with deleted / duplicate / reused-UID entries (D61).
+- **Re-verified:**
+  - object types, families and containers (all 7 steps);
+  - Z order both ways;
+  - no crash on either copy.
+- 143 tests (+1: room log merging), lint and typecheck pass.
+- **Next:** owner retest.
 
 ### 2026-11-19 · Owner round 8 (Claude Opus 5.5), v0.3.11: object and layout sync as complete as possible
 - **Owner:** "make sure object and layout syncing in general is as synced as possible… everything that can be synced live should".

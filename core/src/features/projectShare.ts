@@ -110,7 +110,7 @@ export class ProjectShare {
     });
     transport.onprogress = (received, total) => this.onProgress(received, total);
     transport.onproject = (hash) => quiet(this.onDownloaded(hash));
-    every(2000, () => {
+    every(1000, () => {
       this.hostCheck();
       this.clientCheck();
     });

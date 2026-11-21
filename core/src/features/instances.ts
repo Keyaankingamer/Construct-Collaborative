@@ -97,6 +97,22 @@ export class InstanceTracker {
     return ops;
   }
 
+  /** The hot path (D60): diff only these instances (already known ones; no creates / deletes). */
+  scanSome(layout: string, items: TrackedInst[]): InstanceOp[] {
+    if (!this.baselined.has(layout)) return [];
+    const ops: InstanceOp[] = [];
+    for (const c of items) {
+      const prev = this.snap.get(c.uid);
+      if (!prev || prev.layout !== layout) continue;
+      this.snap.set(c.uid, c);
+      if (c.layer !== prev.layer) ops.push({ k: "inst.layer", layout, gid: this.gidOf(c.uid), layer: c.layer });
+      const changed: Partial<Transform> = {};
+      for (const k of KEYS) if (Math.abs((c.t[k] ?? 0) - (prev.t[k] ?? 0)) > 1e-6) changed[k] = c.t[k];
+      if (Object.keys(changed).length) ops.push({ k: "inst.transform", layout, gid: this.gidOf(c.uid), t: changed });
+    }
+    return ops;
+  }
+
   /** We created `inst` locally for a collaborator's `gid`: map it and don't report it as new. */
   adopt(gid: string, inst: TrackedInst): void {
     this.map(gid, inst.uid);

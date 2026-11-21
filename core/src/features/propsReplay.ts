@@ -161,7 +161,14 @@ export class PropsReplay {
       this.queue.push({ op: { k: "inst.layer", layout, gid, layer }, who });
       quiet(this.flush());
     };
-    every(300, () => quiet(this.flush()));
+    every(150, () => quiet(this.flush()));
+    // D60: open the (invisible) Instances Bar ahead of time, once the user pauses with a layout open
+    // and collaborators around: the first replay used to wait ~1 s for it to open and list instances.
+    every(1000, () => {
+      if (this.openedBar || !this.client.live || !this.client.members.size || getActiveDoc()?.kind !== "layout") return;
+      if (performance.now() - this.lastPointer < 1500 || this.busy() || this.running) return;
+      this.instancesBar();
+    });
     every(250, () => this.watchIvarsDialog());
     every(250, () => this.components.capture());
     // Tilemap painting (D37): exported through the Tilemap bar once the user pauses.
