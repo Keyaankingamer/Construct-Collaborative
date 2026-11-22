@@ -46,6 +46,12 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 12 (2026-11-22, 0.4.2): families, stuck settings, a fast-edit crash.** Owner: object properties and behavior values stopped syncing (objects in families), and fast event edits crashed the editor ("cannot select detached view"). Fixed and verified with two copies:
+- **Families (D70):** a family's behaviors, effects and instance variables now sync (before, nothing was sent). Edits made with the family selected in the Project Bar are sent as that instance's edits.
+- **One stuck change no longer holds up the rest (D69):** before, a change that couldn't apply, such as a value of a family behavior the other copy didn't have, paused every later settings change. Now it is set aside with Retry, and the rest carry on.
+- **Fast event edits (D71):** the receiver now waits for Construct to finish each paste before its next change touches the sheet. Without the wait, 2 of 3 quick edits to one event were turned away. That is the same race as the crash.
+- **Also:** the hidden Instances Bar reopens if it was closed (instance replays had waited for it forever), and plugin-property discovery retries after an empty result (a Sprite's properties had never synced).
+
 **macOS support (2026-11-22, 0.4.1):** to Construct, the Mac app now looks like Safari, so Construct turns on its Mac and Safari handling. It also keeps its windows at full speed when hidden, uses Cmd for multi-select, keeps the core out of preview popups, asks for local network access properly, and is ad-hoc signed. Built by CI (universal dmg). D68. Not yet run on a Mac.
 
 **Owner round 11 (2026-11-22, 0.4.0): more ways to connect.** Invite codes (direct P2P over the internet, no setup), manual codes, UPnP router opening, rooms on your network. Same machine, two copies: invite code connects in a few seconds; event row 37–41 ms, nudge 15 ms, drag on every mouse move, 2 MB image 1.47 s (address: 1.37 s), project download 1.8 s; works with the Collab window closed. D65–D67.
@@ -235,6 +241,9 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D66 | **UPnP: "Open my router to the internet"** while hosting (opt-in button): finds the router (igd-next), maps the hosting TCP port to this PC for 2 h, renewed hourly, removed when hosting stops or the app quits; shows the internet address, and warns when the router's own address isn't public (provider NAT: it won't work from outside) | Clean, direct, no third party when the router allows it | NAT-PMP/PCP (fewer routers; maybe later) |
 | D67 | **Rooms on your network**: the host answers "CCDISCOVER1" UDP broadcasts on port 47801 with its room name, port and whether it has a password; the Join tab broadcasts every 5 s while open and lists rooms with a Join button (LAN address preferred over VPN/loopback) | Zero typing on the same network | mDNS (more moving parts) |
 | D68 | **macOS support.** From Construct's own code (r506.4): it decides "Mac" from "Mac OS X" in the user agent (then Cmd replaces Ctrl, incl. add-to-selection), and "Safari" only from "Safari/" in it, which an app's WKWebView leaves out. So the editor and its popups get **Safari's user agent** (this Mac's Safari version, read with `defaults`; else 17.0). Core: `primaryMod()` (Cmd on a Mac) for selection restores; core exits in popups (`window.opener`: on macOS popups share the editor's injected scripts); crash guard also recognises WebKit's `user-script:<n>` frames. App: `webview_setup()` for every window: **background throttling off** (macOS 14+; WebKit throttles or suspends hidden webviews, and the hidden home window runs the room) and per-profile **data store ids** in place of data folders (macOS 14+). `Info.plist` adds `NSLocalNetworkUsageDescription` (macOS 15 local network prompt); bundle ad-hoc signed (`signingIdentity: "-"`) so Gatekeeper offers Open/Open Anyway instead of "damaged". If the webview lacks WebRTC, invite/manual codes switch off with a message (addresses still work). Still macOS 12+ | Owner: "Add macOS support now" | A Mac-only UI; a Chromium-based Mac build (CEF/Electron: heavy, D20); raising the minimum to macOS 14 (keeps 12/13 users; they only lose the no-throttling setting) |
+| D69 | **A settings change that keeps failing is set aside, not a stop for everything (supersedes D36's pause).** After `ReplayQueue`'s attempts (4, back-off) the head moves to `failed` and the queue carries on; the banner names it ("Alice's change to Hero: Sine [Actors] › Period couldn't be applied here") with Retry, which puts the set-aside changes back in front in order. Still in order before that, so a value waits behind the definition it needs while that is retried. Preview sync reports set-aside changes | Owner round 12: a value of a family behavior the receiver didn't have failed, paused the queue, and every later settings change (plain behavior values too) waited behind it | Keep pausing (one bad change blocks all); drop failures silently |
+| D70 | **Families are a settings subject.** Selecting a family in the Project Bar shows "Family properties" (Name, Plugin), Common for one of its instances (UID), "Family instance variables", "Family behaviors" (each behavior's own group), "Family effects" (verified r506.4). Dialog captions are "Actors family instance variables / behaviors / effects". `propsSubject()` reports a family (`family`, `shownUid`; no `uid`, so restores select the family again), `captionSubject()` maps captions; replays select the family's own Project Bar item. Family-view value edits are sent as the shown instance's edit under its instance-view names: family variables → "Inherited from 'Actors'", a family behavior → "Sine [Actors]", "Family effects" → "Effects" | Owner round 12: family settings never synced | Replay in the family view (another copy's family view can show a different instance) |
+| D71 | **Event replays wait for Construct to finish each paste (amends D62).** Construct builds pasted rows asynchronously and then selects them (`.then(() => select(pasted))`, ~1 ms on a small sheet, verified r506.4 source and timing); if a later replay removes or replaces those rows first, its select asserts "cannot select detached view" (crash). `paste()` remembers the rows before the first paste of a step; `settlePaste()` waits (≤1.5 s) until a row that wasn't there is selected, plus a frame, before the next step and before the selection restore. Steps within one change still run in one task (no flicker) | Owner crash report on fast event edits; with the wait off, 2 of 3 quick edits to one event were turned away | A fixed pause per change (D62 removed one: slow) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -305,7 +314,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [ ] **Two networks:** join by invite code from a different network (e.g. a phone hotspot); note the route shown in the Collab window ("direct over the internet"). Try UPnP on a router that has it.
 - [x] macOS support (0.4.1, D68): code ready; Rust type-checked for aarch64- and x86_64-apple-darwin on Windows. Windows unchanged (two copies: event sync; single and two-row selections kept after a remote insert).
 - [ ] **First Mac run** (CI build: Actions → CI → Run workflow, or push tag v0.4.1): see §7 item 9.
-- [ ] Owner retest of 0.4.1 (round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Owner round 12 (0.4.2): family behaviors / effects / instance variables and their values, set-aside failed changes (D69, D70), paste wait for fast event edits (D71), Instances Bar reopen, property discovery retry. Verified with two copies.
+- [ ] Owner retest of 0.4.2 (round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
@@ -437,6 +447,25 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-22 · Owner round 12 (Claude Opus 5.5), v0.4.2
+- **Owner:** "object properties aren't syncing… maybe families… even their behavior values for their object type won't sync", plus a crash report from fast event edits ("cannot select detached view").
+- **Found with two copies** (Hero, a Sprite in family Actors):
+  - adding a family behavior or family instance variable sent nothing: the Properties bar says "Family properties", which wasn't recognised, and the dialog captions say "Actors family …";
+  - a value of a family behavior then failed on the receiver and **paused the whole settings queue**, so later plain behavior values waited too;
+  - the hidden Instances Bar was gone on one copy and never reopened;
+  - plugin-property discovery had cached an empty result for Hero.
+- **Crash:** Construct's paste selects the pasted rows asynchronously (`eventSheetView.js`: `Promise.all(views).then(() => this.mRt(pasted))`, ~1 ms); our next replay could remove those rows first.
+- **Built:** D69 (set aside, don't pause), D70 (families), D71 (paste wait), Instances Bar reopen after 5 s, discovery retry every 2 s while empty. The settings banner now names the change and only says "open X" for layouts that aren't open.
+- **Verified** (`verify-family.sh`, scratchpad):
+  - family behavior and instance variable added on Alice appear on Bob;
+  - family-view edits (Period 7, hp 55) and instance-view edits (Magnitude 80, hp 66, Period 9) match on both copies;
+  - Initially visible syncs;
+  - a bogus change is set aside with Retry while a later one applies;
+  - three quick edits of one event all apply (with the wait switched off: 2 of 3 turned away);
+  - six add/delete bursts 60 ms apart: sheets match, no crash;
+  - 151 tests, lint, typecheck.
+- **Not reproduced:** the crash itself (the race is confirmed by the turned-away edits). Family *effects* parameters are mapped by assumption (`[Actors]` like behaviors), not tested.
 
 ### 2026-11-22 · macOS support (Claude Opus 5.5), v0.4.1
 - **Owner:** "Add MacOS Support now".

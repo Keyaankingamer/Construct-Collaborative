@@ -180,6 +180,7 @@ export class PreviewSync {
         await sleep(50);
       }
       if (this.props.pending) problems.push("object settings are still waiting to be applied");
+      if (this.props.failedCount) problems.push("some object settings couldn't be applied (see the banner)");
       if (back) {
         const now = getActiveDoc();
         if (!now || now.kind !== back.kind || now.name !== back.name) {

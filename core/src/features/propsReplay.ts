@@ -16,7 +16,7 @@ import type { LayoutSync } from "./layout.js";
 import { SEL, UNVERIFIED_SEL } from "../selectors.js";
 import { clickMenuPath, getActiveDoc } from "../editor.js";
 import { drivingEditor, every, h, isShown, log, quiet, sleep, synthClick } from "../dom.js";
-import { propsSubject } from "./propsLock.js";
+import { captionSubject, propsSubject } from "./propsLock.js";
 import { health } from "../health.js";
 import { planIvars, sameIvar } from "./ivarPlan.js";
 import { ReplayQueue } from "./replayQueue.js";
@@ -29,7 +29,7 @@ import type { EditorAccess } from "./experimental/editorAccess.js";
 import { TilemapSync } from "./tilemaps.js";
 import { mergeTileChanges } from "./tilemapTmx.js";
 import { LayerSync } from "./layers.js";
-import { controlValue, findRow, rowRefOf, setControl, type RowRef } from "./propsRows.js";
+import { controlValue, findRow, rowRefOf, sectionTitle, setControl, type RowRef } from "./propsRows.js";
 import { clickTreeItem, sameScope, selectScope, settingsScope, skipScopedRow, type ScopeSubject } from "./settingsScope.js";
 
 type ReplayOp = PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | LayersOp | Extract<InstanceOp, { k: "inst.delete" | "inst.layer" }>;
@@ -37,6 +37,7 @@ type ReplayOp = PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | LayersOp | Ext
 /** Rows synced another way (transforms) or that change the project's structure. */
 const SKIP_ROWS: Record<string, Set<string>> = {
   "object type properties": new Set(["Name", "Plugin"]),
+  "family properties": new Set(["Name", "Plugin"]),
   common: new Set(["Position", "X", "Y", "Z", "Size", "Width", "Height", "Angle", "Rotation", "Opacity", "UID", "Z index", "Layer"]),
 };
 /** The plugin's own properties sync through the SDK already (layout.ts syncSelectedProps). */
@@ -48,6 +49,44 @@ function layoutOf(op: ReplayOp): string | null {
   if (op.k === "type.components") return op.scope === "layer" ? op.layout ?? null : null;
   if (op.k === "props.set" && op.scope) return op.scope === "layer" ? op.layout : null;
   return (op.k === "props.set" || op.k === "inst.delete" || op.k === "inst.layer" || op.k === "inst.tilemap") && op.gid ? op.layout : null;
+}
+
+/** The section a family-view row has in its instance's own view (verified r506.4): the family's
+ *  instance variables are "Inherited from 'Actors'", its behaviors "Sine [Actors]", its blend mode
+ *  is under "Effects"; the rest keep their names. Null for an unknown family section. */
+function familySectionAsInstance(el: Element, family: string): string | null {
+  const row = el.closest(SEL.propRow);
+  const bar = el.closest(SEL.propertiesBar);
+  if (!row || !bar) return null;
+  let header: Element | null = null;
+  let top = "";
+  for (const r of bar.querySelectorAll(SEL.propRow)) {
+    if (r === row) break;
+    if (!r.classList.contains("propertyGroup")) continue;
+    header = r;
+    if (r.classList.contains("topSection")) top = sectionTitle(r).toLowerCase();
+  }
+  if (!header) return null;
+  const title = sectionTitle(header);
+  const t = title.toLowerCase();
+  if (t === "family instance variables") return `Inherited from '${family}'`;
+  if (t === "family effects") return "Effects";
+  // a behavior's or effect's own group, below "Family behaviors" / "Family effects"
+  if (!header.classList.contains("topSection") && (header.classList.contains("behaviorGroup") || (top === "family effects" && header.classList.contains("effects"))))
+    return `${title} [${family}]`;
+  if (t.startsWith("family ")) return null;
+  return title;
+}
+
+/** A short description of a replayed change, for the banner. */
+function describe(op: ReplayOp): string {
+  if (op.k === "props.set") return `${op.objectType || op.layer || op.layout || "the project"}: ${op.section} › ${op.label}`;
+  if (op.k === "type.ivars") return `${op.objectType}'s instance variables`;
+  if (op.k === "type.components") return `${op.objectType || op.layer || op.layout}'s ${op.kind}s`;
+  if (op.k === "inst.tilemap") return "a tilemap";
+  if (op.k === "layout.layers") return `the layers of "${op.layout}"`;
+  if (op.k === "inst.delete") return `a deletion in "${op.layout}"`;
+  return `a layer move in "${op.layout}"`;
 }
 
 /** Read an instance variables dialog's table. */
@@ -100,7 +139,7 @@ export class PropsReplay {
   private ivarEdit: { dialog: Element; name: string; input: HTMLInputElement } | null = null;
   private generation = 0;
   private bannerText = "";
-  private openedBar = false;
+  private barOpenedAt = -Infinity;
   private hideStyle: HTMLStyleElement | null = null;
   private lastPointer = 0;
   private barWait: { op: ReplayOp; since: number } | null = null;
@@ -165,7 +204,7 @@ export class PropsReplay {
     // D60: open the (invisible) Instances Bar ahead of time, once the user pauses with a layout open
     // and collaborators around: the first replay used to wait ~1 s for it to open and list instances.
     every(1000, () => {
-      if (this.openedBar || !this.client.live || !this.client.members.size || getActiveDoc()?.kind !== "layout") return;
+      if (document.querySelector(SEL.instancesBar) || !this.client.live || !this.client.members.size || getActiveDoc()?.kind !== "layout") return;
       if (performance.now() - this.lastPointer < 1500 || this.busy() || this.running) return;
       this.instancesBar();
     });
@@ -203,6 +242,22 @@ export class PropsReplay {
     const sec = ref.section.toLowerCase();
     if (SKIP_SECTIONS.has(sec) || SKIP_ROWS[sec]?.has(ref.label)) return;
     const doc = getActiveDoc();
+    // A family selected in the Project Bar: the bar edits one of its instances, under family section
+    // names. Sent as that instance's edit, under the names its own view uses, which every copy can
+    // replay (a family's view on another copy may show a different instance).
+    if (subject.family) {
+      const uid = subject.shownUid;
+      const inst = uid !== undefined ? getSdk()?.project.GetInstanceByUID(uid) as SdkWorldInstance | null : null;
+      const section = familySectionAsInstance(target, subject.objectType);
+      if (!inst || uid === undefined || doc?.kind !== "layout" || !section || SKIP_SECTIONS.has(section.toLowerCase())) return;
+      const op: PropsSetOp = {
+        k: "props.set", objectType: inst.GetObjectType().GetName(), layout: doc.name, gid: this.layout.gidOf(uid),
+        section, label: ref.label, nth: ref.nth, value,
+      };
+      log("props.set (family view)", op);
+      this.client.submit(op);
+      return;
+    }
     // Several instances selected: the Properties bar changed them all (owner round 8).
     const many = doc?.kind === "layout" ? selectedInstances() : null;
     if (many && many.length > 1) {
@@ -249,7 +304,7 @@ export class PropsReplay {
     const d = document.querySelector(`${SEL.ivarsDialog}[open]`);
     if (d && isShown(d) && !this.ivarsOpen) {
       const cap = d.querySelector(SEL.dlgCaption)?.textContent?.trim() ?? "";
-      const objectType = cap.replace(/\s+instance variables$/i, "") || propsSubject()?.objectType;
+      const objectType = captionSubject(cap.replace(/\s+instance variables$/i, "")) || propsSubject()?.objectType;
       if (objectType) {
         const defs = readIvars(d);
         this.ivarsOpen = { objectType, dialog: d, defs, latest: defs, renames: [] };
@@ -351,10 +406,14 @@ export class PropsReplay {
 
   private renderPending() {
     const n = this.queue.items.length;
-    const first = this.queue.items[0];
-    const text = this.queue.paused && first
-      ? `${first.who}'s settings change could not be applied. ${n} change(s) are waiting.`
-      : n ? `${n} settings change(s) are waiting${this.pendingLayouts().length ? `: open ${this.pendingLayouts().join(", ")}` : " until you finish editing"}.` : "";
+    const open = getActiveDoc();
+    const closed = this.pendingLayouts().filter((l) => open?.kind !== "layout" || open.name !== l);
+    const waiting = n ? `${n} settings change(s) are waiting${closed.length ? `: open ${closed.join(", ")}` : " until you finish editing"}.` : "";
+    // D69: changes that kept failing are set aside (the rest carry on) until Retry.
+    const failed = this.queue.failed;
+    const text = failed.length
+      ? `${failed[0].who}'s change to ${describe(failed[0].op)}${failed.length > 1 ? ` and ${failed.length - 1} more` : ""} couldn't be applied here. ${waiting}`.trim()
+      : waiting;
     if (text === this.bannerText) return;
     this.bannerText = text;
     this.ui.banner("props-pending", text || null, "#FFC53D", this.queue.paused ? { label: "Retry", run: () => {
@@ -371,7 +430,10 @@ export class PropsReplay {
     return op ? layoutOf(op) : null;
   }
   get pending(): number { return this.queue.items.length + (this.running ? 1 : 0); }
-  get blocked(): boolean { return this.queue.paused; }
+  /** Nothing left that can still apply (only set-aside changes). */
+  get blocked(): boolean { return !this.queue.items.length && this.queue.paused; }
+  /** Changes set aside after failing (D69). */
+  get failedCount(): number { return this.queue.failed.length; }
   /** Send local settings edits now; resolves once unsent tilemap painting is sent too. */
   async flushLocal(): Promise<void> {
     this.watchIvarsDialog();
@@ -621,11 +683,14 @@ export class PropsReplay {
 
   private instancesBar(): Element | null {
     let bar = document.querySelector(SEL.instancesBar);
-    if (!bar && !this.openedBar) {
-      // Open it once, invisibly (it's a floating pane); synthetic clicks still reach its items.
-      this.openedBar = true;
-      this.hideStyle = h("style", {}, `${SEL.instancesBar} { opacity: 0 !important; pointer-events: none !important; }`) as HTMLStyleElement;
-      document.head.append(this.hideStyle);
+    // Open it invisibly (it's a floating pane); synthetic clicks still reach its items. Again if it
+    // closed since (owner round 12: it had gone, and every instance replay waited for it forever).
+    if (!bar && performance.now() - this.barOpenedAt > 5000) {
+      this.barOpenedAt = performance.now();
+      if (!this.hideStyle?.isConnected) {
+        this.hideStyle = h("style", {}, `${SEL.instancesBar} { opacity: 0 !important; pointer-events: none !important; }`) as HTMLStyleElement;
+        document.head.append(this.hideStyle);
+      }
       quiet(clickMenuPath(["View", "Bars", "Instances Bar"]));
       bar = null; // ready on a later flush
     }
@@ -713,7 +778,8 @@ export class PropsReplay {
   }
 
   private selectObjectType(name: string): boolean {
-    for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeObjectType}`)) {
+    // A family is selected the same way (its own item, not its members'); names are unique.
+    for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeObjectType}, ${SEL.projectBar} ${SEL.treeFamily}`)) {
       const n = it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`);
       if (n?.textContent?.trim() === name) {
         clickTreeItem(n); // cancels the rename a click on an already selected item starts

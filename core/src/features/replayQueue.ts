@@ -1,11 +1,14 @@
 // Ordered editor work: waiting/failed edits stay at the head, so a later value cannot overtake
 // the definition it depends on. A project reset invalidates in-flight work as well as the queue.
 // A failed head is retried on later drains (the editor is often just not ready yet, e.g. the
-// hidden Instances Bar hasn't listed instances); after `maxAttempts` failures it pauses for an
-// explicit Retry.
+// hidden Instances Bar hasn't listed instances). After `maxAttempts` failures it is set aside
+// (D69): the rest of the queue carries on, and an explicit Retry puts what was set aside back in
+// front. (Before D69 the whole queue paused: one change that could never apply here, e.g. a value
+// of a family behavior this copy doesn't have, held back every later settings change.)
 export class ReplayQueue<T> {
   readonly items: T[] = [];
-  paused = false;
+  /** Items that failed `maxAttempts` times, oldest first, until Retry. */
+  readonly failed: T[] = [];
   private running = false;
   private generation = 0;
   private failedItem: T | null = null;
@@ -16,22 +19,27 @@ export class ReplayQueue<T> {
   /** backoffMs: wait this long × failures before trying a failed head again. */
   constructor(private maxAttempts = 3, private backoffMs = 0) {}
 
+  /** Something was set aside and needs Retry. */
+  get paused(): boolean { return this.failed.length > 0; }
+
   push(item: T) { this.items.push(item); }
   clear() {
     this.items.length = 0;
-    this.paused = false;
+    this.failed.length = 0;
     this.failedItem = null;
     this.failures = 0;
     this.generation++;
   }
-  /** Explicit Retry: run the head again with a fresh set of attempts. */
+  /** Explicit Retry: what was set aside goes back in front, in order, with fresh attempts. */
   retry() {
-    this.paused = false;
+    this.items.unshift(...this.failed.splice(0));
+    this.failedItem = null;
     this.failures = 0;
+    this.nextTry = 0;
   }
 
   async drain(apply: (item: T, current: () => boolean) => Promise<"applied" | "wait" | "failed">) {
-    if (this.running || this.paused || (this.failures && Date.now() < this.nextTry)) return;
+    if (this.running || (this.failures && Date.now() < this.nextTry)) return;
     this.running = true;
     const generation = this.generation;
     const current = () => this.generation === generation;
@@ -45,8 +53,16 @@ export class ReplayQueue<T> {
         if (result === "failed") {
           this.failures = this.failedItem === item ? this.failures + 1 : 1;
           this.failedItem = item;
-          this.nextTry = Date.now() + this.backoffMs * this.failures;
-          if (this.failures >= this.maxAttempts) this.paused = true;
+          if (this.failures < this.maxAttempts) {
+            this.nextTry = Date.now() + this.backoffMs * this.failures;
+            return;
+          }
+          // Give up on it for now; carry on with the rest.
+          this.items.shift();
+          this.failed.push(item);
+          this.failedItem = null;
+          this.failures = 0;
+          continue;
         }
         if (result !== "applied") return;
         this.items.shift();

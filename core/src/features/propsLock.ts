@@ -13,29 +13,46 @@ import { health } from "../health.js";
 const LINGER = 1500;
 const DIALOG_CAPTION = /instance variables|behaviors|behaviours|effects|add behavior|add effect|instance variable/i;
 
-/** What the properties bar shows: an object type (and instance), else null (layout, layer, project…). */
-export function propsSubject(): { objectType: string; uid?: number } | null {
+/** What the properties bar shows: an object type (and instance), else null (layout, layer, project…).
+ *  A family selected in the Project Bar shows "Family properties" (verified r506.4): then
+ *  `objectType` is the family's name, `family` is set, `uid` is left out (selecting the family
+ *  again shows it) and `shownUid` is the family's instance whose values the bar shows and edits. */
+export interface PropsSubject { objectType: string; uid?: number; family?: boolean; shownUid?: number }
+export function propsSubject(): PropsSubject | null {
   const bar = document.querySelector(SEL.propertiesBar);
   if (!bar) return null;
-  let inObjectType = false;
+  let head: "type" | "family" | null = null;
   let objectType: string | null = null;
+  let family = false;
   let uid: number | undefined;
   for (const row of bar.querySelectorAll(SEL.propRow)) {
     const name = row.querySelector(SEL.propName)?.textContent?.trim() ?? "";
     if (row.classList.contains("propertyGroup")) {
       // section headers carry their title as plain text, not in ui-propname (verified r506.4)
-      inObjectType = /^\s*object type properties\s*$/i.test(name || (row.textContent ?? ""));
+      const title = (name || (row.textContent ?? "")).trim().toLowerCase();
+      head = title === "object type properties" ? "type" : title === "family properties" ? "family" : null;
       continue;
     }
     const value = row.querySelector(SEL.propValue);
     const text = ((value?.querySelector("input") as HTMLInputElement | null)?.value ?? value?.textContent ?? "").trim();
-    if (inObjectType && name === "Name" && !objectType) objectType = text || null;
+    if (head && name === "Name" && !objectType) {
+      objectType = text || null;
+      family = head === "family";
+    }
     if (name === "UID") {
       const n = parseInt(text, 10);
       if (Number.isFinite(n)) uid = n;
     }
   }
-  return objectType ? { objectType, uid } : null;
+  if (!objectType) return null;
+  return family ? { objectType, family, shownUid: uid } : { objectType, uid };
+}
+
+/** A settings dialog's caption names its object type ("Hero behaviors") or a family ("Actors family
+ *  behaviors", verified r506.4). Given the caption without its kind suffix, the name. */
+export function captionSubject(stripped: string): string {
+  const s = propsSubject();
+  return s?.family && stripped === `${s.objectType} family` ? s.objectType : stripped;
 }
 
 /** Focus is in one of the properties bar's editable controls. A link or button left focused after

@@ -47,6 +47,11 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.4.2:**
+- **Families sync:** a family's behaviors, effects and instance variables, and their values. Edit them with the family selected in the Project Bar or on any of its objects.
+- **One stuck change no longer holds up the rest:** if a change can't be applied on your copy, the yellow banner names it and offers **Retry**, and other changes keep arriving.
+- **Fixed:** the editor could crash when a collaborator changed events very quickly.
+
 **0.4.1:** the macOS app.
 - Everything works as on Windows, with Cmd where Windows uses Ctrl.
 - Macs and Windows PCs can share a room.

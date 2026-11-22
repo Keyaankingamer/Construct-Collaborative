@@ -61,6 +61,7 @@ export class LayoutSync {
   // property sync (🧪): discovered property IDs per object type, last values of the selected instance
   private propIds = new Map<string, Set<string>>();
   private propLabelsKey = "";
+  private propDiscoverAt = 0;
   /** the selected instances' plugin property values at the last scan, by UID */
   private selProps = new Map<number, Record<string, unknown>>();
   /** "layout\u0000layer" → its instances bottom → top (gids) as last seen or applied */
@@ -578,8 +579,12 @@ export class LayoutSync {
       const type = inst.GetObjectType?.()?.GetName?.();
       if (!type) continue;
       const lkey = type + "|" + labels.join("|");
-      if (lkey !== this.propLabelsKey) {
+      // Discovery can come up empty (owner round 12: a Sprite's properties never synced; asking
+      // again later found them all), so an empty result is retried every 2 s, not kept for good.
+      const retry = labels.length > 0 && !this.propIds.get(type)?.size && performance.now() - this.propDiscoverAt > 2000;
+      if (lkey !== this.propLabelsKey || retry) {
         this.propLabelsKey = lkey;
+        this.propDiscoverAt = performance.now();
         const ids = this.propIds.get(type) ?? new Set<string>();
         for (const id of discoverIds(inst, labels, false)) ids.add(id);
         this.propIds.set(type, ids);

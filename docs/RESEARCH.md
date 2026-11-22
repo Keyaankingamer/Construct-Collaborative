@@ -514,3 +514,10 @@ Supersedes the "assumed / unverified" items of the section above.
   - Downloads go to the Downloads folder (numbered if the name exists).
 - 🧪 WebRTC data channels in a macOS WKWebView are expected on 12+. The home window switches codes off if `RTCPeerConnection` is missing.
 - 🧪 WebKit stack frames for an injected (user) script carry the `//# sourceURL` name or `user-script:<n>`. The crash guard accepts both.
+
+## Families and pastes (2026-11-22, owner round 12, r506.4)
+- ✅ **A family selected in the Project Bar** shows: "Family properties" (Name, Plugin), Common for one of its instances (with its UID), "Family instance variables" (the variables, then Add / edit), "Family behaviors" (each behavior as its own group, class `behaviorGroup`), "Family effects" (Blend mode, Add / edit), Template, the plugin's Properties, Editor. Family items are `ui-treeitem.family`.
+- ✅ **A member's instance shows the family's settings as** "Inherited from 'Actors'" (variables) and "Sine [Actors]" (a family behavior), after its own Instance variables / Behaviors.
+- ✅ **Family dialogs:** the same dialogs (`#instanceVariablesDialog`, `#behaviorsDialog`), captioned "Actors family instance variables" / "Actors family behaviors".
+- ✅ **Pasting events finishes asynchronously:** the paste handler creates the row views, then `Promise.all(...).then(() => select(pasted))`. On a small sheet the pasted rows are selected about 1 ms later, not synchronously and not in a microtask. Removing those rows before then makes the select assert "cannot select detached view" (an editor crash). A second paste before the first finishes can be turned away.
+- 🧪 Family effects' parameter groups are assumed to be named "Effect [Family]" in the instance view, like behaviors.

@@ -32,6 +32,11 @@ export class EventSheetSync {
   /** After a batch: the user's selection to keep while Construct may still reselect pasted rows. */
   private settling: { sheet: string; saved: { paths: Path[]; els: (Element | null)[] }; token: number } | null = null;
   private settleToken = 0;
+  /** A paste Construct hasn't finished: it builds the pasted rows and then selects them a moment
+   *  later (asynchronously, ~1 ms on a small sheet; verified r506.4). If those rows are removed or
+   *  replaced before that, Construct's own select asserts "cannot select detached view" and the
+   *  editor crashes (owner crash report, fast event edits). `known`: row elements before it. */
+  private unsettled: { root: Element; known: Set<Element> } | null = null;
   private queue = new Map<string, EventOp[]>(); // remote ops waiting for the sheet to be visible
   private overlay: HTMLElement;
   private typing: TypingState | null = null;
@@ -301,6 +306,7 @@ export class EventSheetSync {
     } finally {
       // Construct selects pasted rows a few ms after the paste (measured r506.4): put the user's
       // selection back after that.
+      await this.settlePaste();
       await nextFrame();
       await sleep(30);
       this.restoreSelection(sheet, saved);
@@ -341,7 +347,36 @@ export class EventSheetSync {
     if (got.length !== want.length || got.some((e, i) => e !== want[i])) this.restoreSelection(sheet, saved);
   }
 
+  /** Paste rows and remember the paste until Construct has selected what it pasted. */
+  private paste(body: Element, root: Element, text: string): boolean {
+    const known = new Set<Element>();
+    if (!this.unsettled) {
+      const walk = (ns: RowNode[]) => { for (const n of ns) { for (const el of n.headEls) known.add(el); walk(n.children); } };
+      walk(parseContainer(root));
+    }
+    const ok = synthPaste(body, text);
+    // Several pastes in one step: keep the rows from before the first (later ones only add rows).
+    if (ok && !this.unsettled) this.unsettled = { root, known };
+    return ok;
+  }
+
+  /** Wait until Construct has selected the rows of our last paste (a row none of whose ancestors
+   *  existed before it), then one more frame for any later paste of the same step. */
+  private async settlePaste(): Promise<void> {
+    const p = this.unsettled;
+    if (!p) return;
+    const fresh = () => [...p.root.querySelectorAll("[selected]")].some((el) => {
+      for (let a: Element | null = el; a && a !== p.root; a = a.parentElement) if (p.known.has(a)) return false;
+      return true;
+    });
+    for (const end = performance.now() + 1500; p.root.isConnected && !fresh() && performance.now() < end; ) await sleep(2);
+    await nextFrame();
+    if (this.unsettled === p) this.unsettled = null;
+  }
+
   private async applyOp(body: Element, root: Element, op: EventOp): Promise<boolean> {
+    // Never change rows while Construct is still finishing our previous paste (crash, see unsettled).
+    await this.settlePaste();
     // Construct only takes a paste in its active window. If the user last pressed outside the sheet
     // (e.g. opened it from the Project Bar), pasting into an empty sheet or a whole-sheet resync
     // failed with "Couldn't apply a change" (live test, 0.3.9). A press on the sheet's background
@@ -370,7 +405,7 @@ export class EventSheetSync {
       }
       synthKey(body, "Escape", "Escape", 27);
       // Pasting an empty item list throws inside Construct ("array is empty", verified r506.4).
-      return op.items.length ? synthPaste(body, clip(op.items)) : true;
+      return op.items.length ? this.paste(body, root, clip(op.items)) : true;
     }
     if ((op.k === "ev.insert" || op.k === "ev.replace") && !op.items.length) return false;
 
@@ -402,7 +437,7 @@ export class EventSheetSync {
       }
       // paste the new version after the old one, then delete the old one (same task: no flicker)
       if (!old || !select(old)) return false;
-      if (!synthPaste(body, clip(op.items))) return false;
+      if (!this.paste(body, root, clip(op.items))) return false;
       // the old row's element survives the paste (verified r506.4); re-find it if it didn't
       const again = old.target.isConnected ? old : (childrenAt(tree(), parentPath)?.[idx] ?? null);
       if (!select(again)) return false;
@@ -415,23 +450,23 @@ export class EventSheetSync {
     if (!sib) return false;
     if (idx > 0) {
       if (!select(sib[Math.min(idx, sib.length) - 1] ?? null)) return false;
-      return synthPaste(body, clip(op.items));
+      return this.paste(body, root, clip(op.items));
     }
     if (sib.length > 0) {
       // index 0: paste after the first row, then move the original first row after the new rows
-      if (!select(sib[0]) || !synthPaste(body, clip(op.items))) return false;
+      if (!select(sib[0]) || !this.paste(body, root, clip(op.items))) return false;
       const s2 = childrenAt(tree(), parentPath)!;
       select(s2[0]);
       const cut = synthCopy(body, "cut");
       if (!cut) return false;
       const s3 = childrenAt(tree(), parentPath)!;
       select(s3[op.items.length - 1]);
-      return synthPaste(body, cut);
+      return this.paste(body, root, cut);
     }
     if (!parentPath.length) {
       // empty sheet: paste with nothing selected appends at the end
       synthKey(body, "Escape", "Escape", 27);
-      return synthPaste(body, clip(op.items));
+      return this.paste(body, root, clip(op.items));
     }
     // empty child container: rewrite the parent with the new children
     const parent = nodeAt(tree(), parentPath);
@@ -439,7 +474,7 @@ export class EventSheetSync {
     const j = JSON.parse(synthCopy(body) || "null");
     if (!j?.items?.[0]) return false;
     j.items[0].children = [...(j.items[0].children ?? []), ...op.items];
-    if (!synthPaste(body, JSON.stringify(j))) return false;
+    if (!this.paste(body, root, JSON.stringify(j))) return false;
     if (!select(nodeAt(tree(), parentPath))) return false;
     synthKey(body, "Delete", "Delete", 46);
     return true;

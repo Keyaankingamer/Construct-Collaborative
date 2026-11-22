@@ -7,7 +7,7 @@ import type { CollabClient } from "../../client.js";
 import type { ComponentDef, ComponentsOp } from "@cc/shared";
 import { SEL, UNVERIFIED_SEL as U } from "../../selectors.js";
 import { h, isShown, synthClick } from "../../dom.js";
-import { propsSubject } from "../propsLock.js";
+import { captionSubject, propsSubject } from "../propsLock.js";
 import { planComponents, sameComponents, validComponents } from "./componentModel.js";
 import type { EditorAccess } from "./editorAccess.js";
 import { sameScope, selectScope, settingsScope, type ScopeSubject } from "../settingsScope.js";
@@ -54,7 +54,7 @@ export class UnverifiedComponentsReplay {
         else {
           const caption = d.querySelector(SEL.dlgCaption)?.textContent?.trim() ?? "";
           const suffix = /\s+(?:behaviors|behaviours|effects)$/i;
-          const objectType = suffix.test(caption) ? caption.replace(suffix, "") : propsSubject()?.objectType;
+          const objectType = suffix.test(caption) ? captionSubject(caption.replace(suffix, "")) : propsSubject()?.objectType;
           // Only an object type's dialog: a layer's or layout's Effects dialog has the same caption
           // form ("Layer 0 effects") and would be replayed as an object type that doesn't exist.
           if (objectType && propsSubject()?.objectType === objectType) this.sessions.set(kind, { dialog: d, objectType, before: defs, latest: defs, renames: [], prompt: null });

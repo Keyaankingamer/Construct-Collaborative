@@ -54,6 +54,7 @@ export const SEL = {
   treeLayout: "ui-treeitem.layout",
   treeEventSheet: "ui-treeitem.eventSheet",
   treeObjectType: "ui-treeitem.objectType",
+  treeFamily: "ui-treeitem.family", // a family in the Project Bar (verified r506.4)
   tree: "ui-tree",
   treeEditInput: "input.tree-edit-text", // inline rename box; focused while naming a new/renamed item (r506.4)
   treeChildren: "ui-treeitem-children", // a folder item's children follow it as this sibling (r506.4)
