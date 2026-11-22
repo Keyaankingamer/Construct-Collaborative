@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.4.2";
+export const CORE_VERSION = "0.4.3";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -274,10 +274,14 @@ export type ClientMsg =
   | { t: "ping"; ts: number }
   /** App host only (handled by the app's hub, not RoomCore): the host opened/shared a project. */
   | { t: "project.share"; info: { name: string; size: number; hash: string; by: string; sync?: string } }
+  /** App host only: the host closed the room's project; everyone closes theirs (owner round 13, D72). */
+  | { t: "project.close" }
   /** App host only: ask the host to share a fresh copy of the whole project (D64, "Sync entire project"). */
   | { t: "project.sync"; by: string }
-  /** Handled by the host app's socket server: stream the shared project file (binary frames). */
-  | { t: "project.get"; hash: string };
+  /** Handled by the host app's socket server: stream the shared project file (binary frames).
+   *  `have`: versions this guest has cached, newest first; the host may send a delta against one
+   *  (project.begin then carries `base` and the full size in `full`, D73). */
+  | { t: "project.get"; hash: string; have?: string[] };
 
 /** The project the room's host has open (project sharing, D23). */
 export interface ProjectInfo {

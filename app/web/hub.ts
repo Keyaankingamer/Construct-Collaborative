@@ -4,7 +4,7 @@
 // Guests on a direct connection (D65) come in through P2PHost's data channels ("p<n>" ids) and are
 // handled the same way; they download the project from here instead of from the native socket.
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { RoomCore, parseClientMsg, type Out, type ProjectInfo, type RoomState } from "@cc/shared";
+import { RoomCore, parseClientMsg, type Out, type ProjectInfo, type RoomState, b64ToBytes } from "@cc/shared";
 import { CTRL_CLOSE, CTRL_OPEN } from "./p2putil.js";
 import { P2PHost } from "./p2phost.js";
 import type { Pipe } from "./rtc.js";
@@ -160,8 +160,13 @@ export class Hub {
       return;
     }
     const t = (raw as { t?: unknown })?.t;
-    if (t === "project.get" && this.peers.has(id)) return void this.serveProject(id, String((raw as { hash?: unknown }).hash ?? ""));
+    if (t === "project.get" && this.peers.has(id)) {
+      const r = raw as { hash?: unknown; have?: unknown };
+      const have = Array.isArray(r.have) ? r.have.filter((h): h is string => typeof h === "string").slice(0, 4) : [];
+      return void this.serveProject(id, String(r.hash ?? ""), have);
+    }
     if (t === "project.share") return this.onShare(id, raw as { info?: Partial<ProjectInfo> });
+    if (t === "project.close") return this.onProjectClosed(id);
     if (t === "project.sync") {
       // "Sync entire project" (D64): everyone's editor hears it; only the host's acts on it.
       const by = String((raw as { by?: unknown }).by ?? "A collaborator").slice(0, 40);
@@ -174,17 +179,20 @@ export class Hub {
 
   /** The shared project, to a guest on a direct connection: the same frames the native host
    *  socket sends (project.begin, binary parts, project.end). */
-  private async serveProject(id: string, hash: string) {
+  private async serveProject(id: string, hash: string, have: string[] = []) {
     const pipe = this.peers.get(id);
     if (!pipe) return;
-    let chunk = await invoke<[number, string] | null>("project_chunk", { hash, index: 0 }).catch(() => null);
+    type Chunk = { size: number; base: string | null; full: number; data: string };
+    const get = (index: number) => invoke<Chunk | null>("project_chunk", { hash, index, have }).catch(() => null);
+    let chunk = await get(0);
     if (!chunk) return pipe.sendText(JSON.stringify({ t: "project.missing", hash }));
-    pipe.sendText(JSON.stringify({ t: "project.begin", hash, size: chunk[0] }));
+    // The project, or a delta against a version the guest has (D73): `base` says which.
+    pipe.sendText(JSON.stringify({ t: "project.begin", hash, size: chunk.size, base: chunk.base, full: chunk.full }));
     for (let i = 1; chunk && !pipe.closed; i++) {
-      const bytes = Uint8Array.from(atob(chunk[1]), (c) => c.charCodeAt(0));
+      const bytes = b64ToBytes(chunk.data);
       for (let o = 0; o < bytes.length; o += 64 * 1024) pipe.sendBinary(bytes.slice(o, o + 64 * 1024).buffer);
       await pipe.drained(); // keep memory bounded on big projects
-      chunk = await invoke<[number, string] | null>("project_chunk", { hash, index: i }).catch(() => null);
+      chunk = await get(i);
     }
     pipe.sendText(JSON.stringify({ t: "project.end", hash }));
   }
@@ -198,6 +206,14 @@ export class Hub {
     // A full project sync goes out marked as one; late joiners get the plain info.
     const sync = i.sync === "all" || (typeof i.sync === "string" && this.conns.has(i.sync)) ? i.sync : undefined;
     this.send([...this.conns], { t: "project", info: sync ? { ...this.project, sync } : this.project });
+    this.onChange();
+  }
+
+  /** The host closed the room's project: no project any more, and everyone closes theirs (D72). */
+  private onProjectClosed(id: string) {
+    if (!this.room || !this.local.has(id) || !this.project) return; // only the hosting computer
+    this.project = null;
+    this.send([...this.conns], { t: "project", info: null });
     this.onChange();
   }
 

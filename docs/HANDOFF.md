@@ -46,6 +46,22 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 13 (2026-11-22, 0.4.3): closing together, faster downloads, big images.** Verified with two copies:
+- **The host closes the project, everyone's closes (D72).** Guests' copies close about a second after the host's. A downloaded copy closes without asking (its changes are already shared).
+- **Project downloads (D73).** On a 58 MB project (four 2048×2048 noise images), full sync, this PC:
+
+| | 0.4.2 | 0.4.3 |
+|---|---|---|
+| Host: Construct writes the file | 2.5 s | 1.9–2.5 s |
+| Host: file to the app | 7.9 s | 0.4 s |
+| Guest: file from the app, checked | 13.0 s | 0.2 s |
+| Whole full sync | 25.9 s | 10.2–10.9 s (no cache) |
+| Again, nothing changed | 25.9 s | 5.7 s, **15 KB** sent |
+
+  - The editor ↔ app hop now uses a loopback HTTP endpoint (Construct's CSP allows fetch to http://localhost) instead of base64 over the IPC fallback.
+  - Guests cache the last 3 versions and get only the changes (rsync-style delta, checked by SHA-256, full download as fallback), or nothing if they have that version.
+- **Big images no longer drop the connection (D74).** One 14 MB image is a ~19 MB WebSocket message; the 16 MB default frame limit closed the host's own connection, and edits sent meanwhile were lost (seen as a missing object type). Limits raised to 512 MB.
+
 **Owner round 12 (2026-11-22, 0.4.2): families, stuck settings, a fast-edit crash.** Owner: object properties and behavior values stopped syncing (objects in families), and fast event edits crashed the editor ("cannot select detached view"). Fixed and verified with two copies:
 - **Families (D70):** a family's behaviors, effects and instance variables now sync (before, nothing was sent). Edits made with the family selected in the Project Bar are sent as that instance's edits.
 - **One stuck change no longer holds up the rest (D69):** before, a change that couldn't apply, such as a value of a family behavior the other copy didn't have, paused every later settings change. Now it is set aside with Retry, and the rest carry on.
@@ -244,6 +260,9 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D69 | **A settings change that keeps failing is set aside, not a stop for everything (supersedes D36's pause).** After `ReplayQueue`'s attempts (4, back-off) the head moves to `failed` and the queue carries on; the banner names it ("Alice's change to Hero: Sine [Actors] › Period couldn't be applied here") with Retry, which puts the set-aside changes back in front in order. Still in order before that, so a value waits behind the definition it needs while that is retried. Preview sync reports set-aside changes | Owner round 12: a value of a family behavior the receiver didn't have failed, paused the queue, and every later settings change (plain behavior values too) waited behind it | Keep pausing (one bad change blocks all); drop failures silently |
 | D70 | **Families are a settings subject.** Selecting a family in the Project Bar shows "Family properties" (Name, Plugin), Common for one of its instances (UID), "Family instance variables", "Family behaviors" (each behavior's own group), "Family effects" (verified r506.4). Dialog captions are "Actors family instance variables / behaviors / effects". `propsSubject()` reports a family (`family`, `shownUid`; no `uid`, so restores select the family again), `captionSubject()` maps captions; replays select the family's own Project Bar item. Family-view value edits are sent as the shown instance's edit under its instance-view names: family variables → "Inherited from 'Actors'", a family behavior → "Sine [Actors]", "Family effects" → "Effects" | Owner round 12: family settings never synced | Replay in the family view (another copy's family view can show a different instance) |
 | D71 | **Event replays wait for Construct to finish each paste (amends D62).** Construct builds pasted rows asynchronously and then selects them (`.then(() => select(pasted))`, ~1 ms on a small sheet, verified r506.4 source and timing); if a later replay removes or replaces those rows first, its select asserts "cannot select detached view" (crash). `paste()` remembers the rows before the first paste of a step; `settlePaste()` waits (≤1.5 s) until a row that wasn't there is selected, plus a frame, before the next step and before the selection restore. Steps within one change still run in one task (no flicker) | Owner crash report on fast event edits; with the wait off, 2 of 3 quick edits to one event were turned away | A fixed pause per change (D62 removed one: slow) |
+| D72 | **The host closing the project closes it for everyone.** The host's editor sends `project.close` once the project it shared from this page has been gone for two checks (500 ms apart, no dialog up); the hub clears the room's project and sends `project: null`. Guests close the room's project: a downloaded copy without saving (its changes are the room's), a copy they opened themselves through Construct's own unsaved-changes question. After a reload (addon install, Ctrl+R) the host's page shared nothing yet, so nothing is closed | Owner round 13: "when the host closes a project the collaborators should also have their project closed" | Leave guests on a project the room no longer has |
+| D73 | **Faster project transfers.** (1) **Loopback endpoint:** the app serves `http://localhost:<port>/<token>/put|take/<hash>` on 127.0.0.1 and ::1 (random per-run token, CORS only for https://editor.construct.net, `app_state.bulk`); the editor hands the host's file over and takes the guest's file as raw bytes; base64 IPC stays as the fallback (now with native base64). (2) **Cache:** guests keep the last 3 project files (`<data>/project-cache/<sha256>.c3p`); a version they have opens without downloading. (3) **Delta:** `project.get` carries `have` (cached hashes); the host keeps its last 3 earlier versions and sends an rsync-style delta (2 KB blocks, rolling checksum, copies + literals) when it is under 90% of the file and the base is at least half its size; `project.begin` then has `base` and `full`. The guest's app rebuilds the file; the editor checks its SHA-256 and downloads in full if it doesn't match. Direct connections pass parts to the app 1 MB at a time, in order | Owner round 13: "try to improve download speeds for projects"; measured: 21 of 26 s were base64 over the editor's IPC fallback | A Tauri custom protocol for the editor (blocked by Construct's CSP); compressing the .c3p (already a zip of PNGs) |
+| D74 | **Room WebSocket limits 512 MB (were the library's 16 MB frames).** Images travel as one `blob.put` message; a 14 MB image (~19 MB base64) closed the connection, and ops sent during the reconnect were lost. App host and client (`ws_config()`), and the headless server's `maxPayload` | Live test: a new object type sent right after a big image never reached the room | Splitting blobs into parts (bigger change; the limit was the actual fault) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -315,7 +334,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] macOS support (0.4.1, D68): code ready; Rust type-checked for aarch64- and x86_64-apple-darwin on Windows. Windows unchanged (two copies: event sync; single and two-row selections kept after a remote insert).
 - [ ] **First Mac run** (CI build: Actions → CI → Run workflow, or push tag v0.4.1): see §7 item 9.
 - [x] Owner round 12 (0.4.2): family behaviors / effects / instance variables and their values, set-aside failed changes (D69, D70), paste wait for fast event edits (D71), Instances Bar reopen, property discovery retry. Verified with two copies.
-- [ ] Owner retest of 0.4.2 (round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Owner round 13 (0.4.3): close for everyone (D72), faster downloads with cache and delta (D73), big-image connection drops (D74). Verified with two copies (address and invite code).
+- [ ] Owner retest of 0.4.3 (round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
@@ -447,6 +467,14 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-22 · Owner round 13 (Claude Opus 5.5), v0.4.3
+- **Owner:** "when the host closes a project the collaborators should also have their project closed, and try to improve download speeds for projects". (Before that: "you can't type in the textboxes of the collab app"; trusted CDP clicks and typing into the name box of the installed 0.4.2 worked, so it wasn't reproduced; it may be OS focus. The owner moved on.)
+- **Close (D72):** `project.close` from the host's editor → hub → `project: null` → guests close. Verified twice with two copies (with and without the host's unsaved-changes prompt); guests close in ~1 s with a note saying why.
+- **Downloads (D73):** measured first (58 MB project): 21 of 26 s were our own base64 over the editor page's IPC fallback (~106 ms/MB up, ~155 ms/MB down, plus a 69 ms/MB decode). Construct's CSP allows fetch to http://localhost: tested from the editor page in WebView2 157 (32 MB down in 125 ms, up in 451 ms). Built the loopback endpoint, the guest cache, host-side deltas (`app/src-tauri/src/transfer.rs`, 4 Rust tests) and native base64 (`shared/src/b64.ts`). Results in the status board: full sync 25.9 → ~10.5 s on this PC; unchanged re-sync 5.7 s with 15 KB sent, the same over an invite code. Debug build: delta computing and the direct connection (~10 MB/s for a full 58 MB on one PC) are faster in release.
+- **Found on the way (D74):** big images (~14 MB) dropped the host's own connection (16 MB WebSocket frame limit), losing edits sent meanwhile (a new object type never reached the room). Limits raised; four types with 14 MB images then all arrived.
+- **Test artifact, not a bug:** my script swaps images through the SDK, which isn't how users edit (Construct's image editor is); a type shared before its swap kept its default image on the other copy.
+- **Not verified:** a real long-distance link (speed there is the network's); the loopback endpoint on macOS (WKWebView may refuse http://localhost from an https page; the IPC fallback then runs, as before).
 
 ### 2026-11-22 · Installer for a remote tester (Claude Opus 5.5), v0.4.2
 - **Owner:** an installer for a friend on Windows, far away, without the source.

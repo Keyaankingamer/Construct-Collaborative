@@ -21,6 +21,8 @@ export interface AppState {
   room: RoomTarget | null;
   allowGuests: boolean;
   version: string;
+  /** The app's loopback file endpoint for project files (D73); null if it couldn't start. */
+  bulk?: { port: number; token: string } | null;
 }
 export type NetEvent =
   | { kind: "open" }
@@ -59,6 +61,10 @@ const api = {
   reportStatus: (status: EditorStatus) => invoke<void>("editor_status", { status }),
   /** Host: hand one base64 chunk of the project file to the app (index 0 starts, last finishes). */
   projectPut: (hash: string, index: number, last: boolean, data: string) => invoke<void>("project_put", { hash, index, last, data }),
+  /** Client: project versions cached on this computer, newest first (D73). */
+  projectCached: () => invoke<string[]>("project_cached"),
+  /** Client: make a cached version ready to open (as if just downloaded); false if not cached. */
+  projectFromCache: (hash: string) => invoke<boolean>("project_from_cache", { hash }),
   /** Client: one base64 chunk (1 MiB) of a downloaded project; null past the end. */
   projectTake: (hash: string, index: number) => invoke<string | null>("project_take", { hash, index }),
   onRoom: (cb: (room: RoomTarget | null) => void) => listen<RoomTarget | null>("cc://room", (e) => cb(e.payload)),

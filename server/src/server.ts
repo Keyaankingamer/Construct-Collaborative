@@ -213,7 +213,7 @@ export function startServer(opts: ServerOptions) {
   });
 
   // --- WebSocket ---
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 * 1024 /* whole images travel as one message (owner round 13) */ });
   server.on("upgrade", (req, socket, head) => {
     if (!req.url?.startsWith("/ws")) return socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => {

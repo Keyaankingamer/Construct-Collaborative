@@ -8,7 +8,7 @@
 // progress with speed and time left), or to open their own copy manually. After opening, the
 // client rejoins asking for every change made since the capture, so nothing is lost. Clients can't
 // open other projects while in a room (Menu → New/Open, the start page, dropped .c3p files).
-import type { ProjectInfo } from "@cc/shared";
+import { b64ToBytes, bytesToB64, type ProjectInfo } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import type { UI } from "../ui/ui.js";
 import type { AppTransport } from "../transport.js";
@@ -66,10 +66,50 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function toBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+/** The app's loopback endpoint for project files (D73): raw bytes instead of base64 over the editor
+ *  page's IPC fallback (58 MB: ~8 s up and ~13 s down → well under a second each). */
+type Bulk = { port: number; token: string };
+let bulkInfo: Bulk | null = null;
+async function bulk(): Promise<Bulk | null> {
+  if (!bulkInfo) bulkInfo = (await app().state().catch(() => null))?.bulk ?? null;
+  return bulkInfo;
+}
+const bulkUrl = (b: Bulk, op: "put" | "take", hash: string) => `http://localhost:${b.port}/${b.token}/${op}/${hash}`;
+
+/** Hand the project file to the app: the loopback endpoint, else base64 chunks over IPC. */
+async function handOver(hash: string, blob: Blob): Promise<void> {
+  const b = await bulk();
+  if (b) {
+    try {
+      const r = await fetch(bulkUrl(b, "put", hash), { method: "PUT", body: blob, cache: "no-store" });
+      if (r.ok) return;
+    } catch (e) {
+      log("bulk upload failed, using IPC", e);
+    }
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const n = Math.max(1, Math.ceil(bytes.length / UPLOAD_CHUNK));
+  for (let i = 0; i < n; i++) await app().projectPut(hash, i, i === n - 1, bytesToB64(bytes.subarray(i * UPLOAD_CHUNK, (i + 1) * UPLOAD_CHUNK)));
+}
+
+/** Take a downloaded project from the app: the loopback endpoint, else base64 chunks over IPC. */
+async function takeOver(hash: string): Promise<ArrayBuffer | null> {
+  const b = await bulk();
+  if (b) {
+    try {
+      const r = await fetch(bulkUrl(b, "take", hash), { cache: "no-store" });
+      if (r.ok) return await r.arrayBuffer();
+    } catch (e) {
+      log("bulk download failed, using IPC", e);
+    }
+  }
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  for (let i = 0; ; i++) {
+    const b64 = await app().projectTake(hash, i);
+    if (!b64) break;
+    parts.push(b64ToBytes(b64));
+  }
+  return parts.length ? await new Blob(parts).arrayBuffer() : null;
 }
 
 export class ProjectShare {
@@ -82,7 +122,7 @@ export class ProjectShare {
   private openedHash: string | null = null;
   private manualFor: string | null = null; // hash the user chose to open manually
   private card: HTMLElement | null = null;
-  private download: { info: ProjectInfo; started: number; cancelled: boolean; gotFirst: boolean; sync?: boolean } | null = null;
+  private download: { info: ProjectInfo; started: number; cancelled: boolean; gotFirst: boolean; sync?: boolean; full?: boolean; how?: string } | null = null;
   /** A full project sync that arrived while another copy was still opening (D64). */
   private pendingSync: ProjectInfo | null = null;
   private opening = false;
@@ -90,6 +130,8 @@ export class ProjectShare {
   private allowed = new Set<string>();
   private intruder: string | null = null;
   private closing = false;
+  /** The room's project as last announced (null: none). */
+  private roomInfo: ProjectInfo | null = null;
 
   constructor(
     private client: CollabClient,
@@ -116,7 +158,7 @@ export class ProjectShare {
       if (s === "offline") this.closeCard();
     });
     transport.onprogress = (received, total) => this.onProgress(received, total);
-    transport.onproject = (hash) => quiet(this.onDownloaded(hash));
+    transport.onproject = (hash, size) => quiet(this.onDownloaded(hash, size));
     every(500, () => this.hostCheck()); // D62: was 1 s (a change is shared after two equal checks)
     every(1000, () => this.clientCheck());
     this.installGuards();
@@ -128,7 +170,8 @@ export class ProjectShare {
     // Object types sync live only if everyone here has SDK access ("layout" cap): else share copies.
     const typesLive = !!getSdk() && [...this.client.members.values()].every((m) => m.client.caps.includes("layout"));
     const id = projectIdentity();
-    if (!id) return;
+    if (!id) return this.hostClosed();
+    this.closedChecks = 0;
     const roomHas = this.client.project?.hash;
     const upToDate = comparable(id, typesLive) === comparable(this.sharedIdentity, typesLive) && !!roomHas && roomHas === this.sharedHash;
     if (upToDate) return void (this.candidate = null);
@@ -136,6 +179,24 @@ export class ProjectShare {
     if (this.candidate !== id || document.querySelector(SEL.openDialog)) return void (this.candidate = id);
     this.candidate = null;
     quiet(this.share(id));
+  }
+
+  private closedChecks = 0;
+  /** The host has no project open (D72, owner round 13): once the project this page shared has been
+   *  closed (two checks in a row, no dialog up), the room drops it and everyone closes theirs.
+   *  Only a project shared from this page counts: after a reload (addon install, Ctrl+R) the host
+   *  hasn't closed anything, the project is just opening again. */
+  private hostClosed() {
+    this.candidate = null;
+    const room = this.client.project;
+    if (!room || !this.sharedHash || room.hash !== this.sharedHash || document.querySelector(SEL.openDialog)) return void (this.closedChecks = 0);
+    if (++this.closedChecks < 2) return;
+    this.closedChecks = 0;
+    log(`closed "${room.name}": closing it for the room`);
+    this.client.send({ t: "project.close" });
+    this.sharedIdentity = null;
+    this.sharedHash = null;
+    this.ui.toast(`You closed "${room.name}", so it was closed for everyone in the room.`, undefined, 6000);
   }
 
   // ------------------------------------------------------------------ full project sync (D64)
@@ -168,6 +229,7 @@ export class ProjectShare {
     const name = getProjectName() ?? "Project";
     this.ui.banner("share", `Sharing "${name}" with your collaborators…`, "#0090FF");
     try {
+      const t0 = performance.now();
       const blob = await this.capture();
       if (!blob) throw new Error("Construct didn't produce a project file");
       quiet(this.layout.geometry.loadC3p(blob)); // drawing settings for exact overlay boxes (D43)
@@ -175,17 +237,16 @@ export class ProjectShare {
       // the same way, or objects made earlier this session keep their "<creator>:<uid>" ids here
       // and get re-created as duplicates on the other side.
       this.layout.resetProject();
-      const buf = await blob.arrayBuffer();
-      const hash = await sha256Hex(buf);
-      const bytes = new Uint8Array(buf);
-      const n = Math.max(1, Math.ceil(bytes.length / UPLOAD_CHUNK));
-      for (let i = 0; i < n; i++) await app().projectPut(hash, i, i === n - 1, toBase64(bytes.subarray(i * UPLOAD_CHUNK, (i + 1) * UPLOAD_CHUNK)));
-      this.client.send({ t: "project.share", info: { name, size: bytes.length, hash, by: this.client.settings.name, ...(sync ? { sync } : {}) } });
+      const t1 = performance.now();
+      const hash = await sha256Hex(await blob.arrayBuffer());
+      await handOver(hash, blob);
+      log(`share timing: capture ${Math.round(t1 - t0)} ms, hash + hand-over ${Math.round(performance.now() - t1)} ms`);
+      this.client.send({ t: "project.share", info: { name, size: blob.size, hash, by: this.client.settings.name, ...(sync ? { sync } : {}) } });
       this.sharedIdentity = id;
       this.sharedHash = hash;
       this.openedHash = hash;
-      log(`shared project "${name}" (${fmtSize(bytes.length)})`);
-      this.ui.toast(`Shared "${name}" (${fmtSize(bytes.length)}) with the room.`, "#46A758");
+      log(`shared project "${name}" (${fmtSize(blob.size)})`);
+      this.ui.toast(`Shared "${name}" (${fmtSize(blob.size)}) with the room.`, "#46A758");
     } catch (e) {
       log("share failed", e);
       this.ui.toast(`Couldn't share "${name}" with the room: ${(e as Error).message}. Trying again shortly.`, "#E5484D", 7000);
@@ -223,7 +284,15 @@ export class ProjectShare {
   // ------------------------------------------------------------------ client
   private onProject(info: ProjectInfo | null) {
     if (this.hosting()) return;
-    if (!info) return this.closeCard();
+    const prev = this.roomInfo;
+    this.roomInfo = info;
+    if (!info) {
+      this.closeCard();
+      if (this.download) this.download.cancelled = true;
+      this.download = null;
+      if (prev) quiet(this.closeRoomProject(prev));
+      return;
+    }
     // A full project sync for everyone, or one this client asked for: open it now (D64).
     if (info.sync && (info.sync === "all" || info.sync === this.client.sessionId)) {
       if (this.download?.info.hash === info.hash) return;
@@ -265,11 +334,22 @@ export class ProjectShare {
     this.showCard(update ? `${info.by} updated "${info.name}"` : `${info.by} opened "${info.name}"`, body, [dl, manual]);
   }
 
-  private startDownload(info: ProjectInfo, sync = false) {
-    this.download = { info, started: performance.now(), cancelled: false, gotFirst: false, sync };
+  /** Download the room's project. Unless `full`: a version cached on this computer opens without
+   *  downloading, and otherwise the host may send only the changes against a cached version (D73). */
+  private startDownload(info: ProjectInfo, sync = false, full = false) {
+    this.download = { info, started: performance.now(), cancelled: false, gotFirst: false, sync, full };
     this.renderProgress(0, info.size);
-    this.client.send({ t: "project.get", hash: info.hash });
     const d = this.download;
+    quiet((async () => {
+      const have = full ? [] : await app().projectCached().catch(() => [] as string[]);
+      if (this.download !== d || d.cancelled) return;
+      if (have.includes(info.hash) && (await app().projectFromCache(info.hash).catch(() => false))) {
+        d.gotFirst = true;
+        d.how = "this computer already had it";
+        return this.onDownloaded(info.hash, info.size);
+      }
+      this.client.send({ t: "project.get", hash: info.hash, ...(have.length ? { have: have.slice(0, 4) } : {}) });
+    })());
     setTimeout(() => {
       if (this.download === d && !d.gotFirst && !d.cancelled) this.fail("The host's app didn't send the project. Make sure everyone has the latest Construct Collab.");
     }, 15_000);
@@ -279,6 +359,8 @@ export class ProjectShare {
     const d = this.download;
     if (!d || d.cancelled) return;
     d.gotFirst = true;
+    // a delta: much smaller than the file
+    if (total < d.info.size * 0.9) d.how = `only the changes were downloaded: ${fmtSize(total)}`;
     this.renderProgress(received, total);
   }
 
@@ -290,7 +372,7 @@ export class ProjectShare {
     const pct = total ? Math.min(100, (received / total) * 100) : 0;
     const bar = h("div", { className: "cc-progress" }, h("div", { className: "cc-progress-fill" }));
     (bar.firstChild as HTMLElement).style.width = `${pct.toFixed(1)}%`;
-    const stats = [`${fmtSize(received)} of ${fmtSize(total)}`, speed ? `${fmtSize(speed)}/s` : "", Number.isFinite(left) && received < total ? `about ${fmtDuration(left)} left` : received >= total ? "opening…" : "starting…"]
+    const stats = [`${fmtSize(received)} of ${fmtSize(total)}${d.how?.startsWith("only") ? " (only the changes)" : ""}`, speed ? `${fmtSize(speed)}/s` : "", Number.isFinite(left) && received < total ? `about ${fmtDuration(left)} left` : received >= total ? "opening…" : "starting…"]
       .filter(Boolean)
       .join(" · ");
     const cancel = h("button", { className: "cc-btn" }, "Cancel");
@@ -303,24 +385,30 @@ export class ProjectShare {
     this.showCard(`Downloading "${d.info.name}"`, h("div", { className: "cc-card-body" }, bar, h("div", { className: "cc-hint" }, stats)), [cancel]);
   }
 
-  private async onDownloaded(hash: string) {
+  /** The app has the project (size 0: rebuilding it from the changes failed). Checked against its
+   *  SHA-256; a cached copy or a delta that doesn't match is fetched again in full. */
+  private async onDownloaded(hash: string, size = 1) {
     const d = this.download;
     if (!d || d.cancelled || d.info.hash !== hash) return;
     this.renderProgress(d.info.size, d.info.size);
-    const parts: BlobPart[] = [];
-    for (let i = 0; ; i++) {
-      const b64 = await app().projectTake(hash, i);
-      if (!b64) break;
-      parts.push(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) as Uint8Array<ArrayBuffer>);
+    const t0 = performance.now();
+    const buf = size ? await takeOver(hash) : null;
+    if (this.download !== d || d.cancelled) return;
+    if (!buf || buf.byteLength !== d.info.size || (await sha256Hex(buf)) !== hash) {
+      if (!d.full) {
+        log("project copy didn't match; downloading it in full");
+        return this.startDownload(d.info, !!d.sync, true);
+      }
+      return this.fail("The download was incomplete. Try again.");
     }
-    const file = new File(parts, `${d.info.name}.c3p`, { type: "application/zip" });
-    if (file.size !== d.info.size) return this.fail("The download was incomplete. Try again.");
+    const file = new File([buf], `${d.info.name}.c3p`, { type: "application/zip" });
+    log(`download timing: take + check ${Math.round(performance.now() - t0)} ms`);
     quiet(this.layout.geometry.loadC3p(file)); // drawing settings for exact overlay boxes (D43)
-    await this.openFile(file, d.info, !!d.sync);
+    await this.openFile(file, d.info, !!d.sync, d.how);
   }
 
   /** Open a .c3p the way a user would: drop it on the editor; close the previous project if asked. */
-  private async openFile(file: File, info: ProjectInfo, sync = false) {
+  private async openFile(file: File, info: ProjectInfo, sync = false, how?: string) {
     this.opening = true;
     try {
       this.events.flushLocal();
@@ -389,7 +477,7 @@ export class ProjectShare {
       this.layout.resetProject();
       this.propsReplay.resetProject();
       this.client.rejoinFrom(info.seq);
-      this.ui.toast(`You're on ${info.by}'s project "${info.name}".`, "#46A758");
+      this.ui.toast(`You're on ${info.by}'s project "${info.name}"${how ? ` (${how})` : ""}.`, "#46A758");
     } finally {
       this.layout.suspended = false;
       this.opening = false;
@@ -397,6 +485,40 @@ export class ProjectShare {
       const next = this.pendingSync;
       this.pendingSync = null;
       if (next && next.hash !== this.openedHash) this.onProject(next);
+    }
+  }
+
+  /** The host closed the room's project (D72): close it here too. A copy downloaded from the room is
+   *  closed without saving (everything in it is the room's, already shared); a copy the user opened
+   *  themselves gets Construct's own "unsaved changes" question if it has any. */
+  private async closeRoomProject(info: ProjectInfo) {
+    if (this.opening || this.closing || getProjectName() !== info.name) return;
+    const downloaded = this.openedHash === info.hash;
+    this.closing = true;
+    try {
+      // send anything not shared yet first
+      this.events.flushLocal();
+      this.layout.flushLocal();
+      await Promise.race([this.propsReplay.flushLocal(), sleep(2000)]);
+      for (let tries = 0; getProjectName() === info.name && tries < 3; tries++) {
+        const before = getProjectFiles().length;
+        if (!(await clickMenuPath(["Project", "Close project"]))) break;
+        for (let i = 0; i < 600 && getProjectFiles().length >= before && getProjectName() === info.name; i++) {
+          const ask = downloaded ? document.querySelector(SEL.unsavedChangesDialog) : null;
+          const dont = ask && [...ask.querySelectorAll("button")].find((b) => /^don.t save$/i.test(b.textContent?.trim() ?? ""));
+          if (dont) (dont as HTMLElement).click();
+          await sleep(100);
+        }
+      }
+      if (getProjectName() === info.name) return;
+      this.openedHash = null;
+      this.manualFor = null;
+      this.events.resetProject();
+      this.layout.resetProject();
+      this.propsReplay.resetProject();
+      this.ui.toast(`${info.by} closed "${info.name}", so it was closed here too.`, "#0090FF", 7000);
+    } finally {
+      this.closing = false;
     }
   }
 

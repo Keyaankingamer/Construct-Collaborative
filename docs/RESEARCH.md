@@ -521,3 +521,10 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **Family dialogs:** the same dialogs (`#instanceVariablesDialog`, `#behaviorsDialog`), captioned "Actors family instance variables" / "Actors family behaviors".
 - ✅ **Pasting events finishes asynchronously:** the paste handler creates the row views, then `Promise.all(...).then(() => select(pasted))`. On a small sheet the pasted rows are selected about 1 ms later, not synchronously and not in a microtask. Removing those rows before then makes the select assert "cannot select detached view" (an editor crash). A second paste before the first finishes can be turned away.
 - 🧪 Family effects' parameter groups are assumed to be named "Effect [Family]" in the instance view, like behaviors.
+
+## Moving project files between the editor page and the app (2026-11-22, owner round 13)
+- ✅ **The editor page's Tauri IPC runs through the postMessage fallback** (Construct's CSP blocks Tauri's custom protocol): measured ~106 ms per MB to the app and ~155 ms per MB back, plus base64. A 58 MB project took ~8 s up and ~13 s down.
+- ✅ **fetch() from editor.construct.net to http://localhost works in the app's WebView2 (157)**, with CORS headers for the editor's origin: 32 MB downloaded in 125 ms and uploaded in 451 ms. A GET needed no preflight; a PUT made a normal CORS preflight. There was no Private Network Access header and no permission prompt. `localhost` resolved to ::1 here, so serve both ::1 and 127.0.0.1. (`fetch('http://127.0.0.1')` is blocked by the CSP, see §4.)
+- ✅ **Native `Uint8Array.fromBase64` / `toBase64` exist in WebView2 157.** The per-character fallbacks cost ~70 ms (decode) and ~30 ms (encode) per MB.
+- ✅ **Construct's "Download a copy" of an unchanged project differs only slightly:** a delta between two captures a minute apart was 15 KB of 58 MB.
+- 🧪 WKWebView (macOS) may refuse http://localhost from an https page; the code falls back to IPC.

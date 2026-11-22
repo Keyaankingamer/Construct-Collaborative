@@ -48,12 +48,50 @@ struct Host {
     accept: JoinHandle<()>,
 }
 
-/// The host's current project file (.c3p), served to collaborators on request (project sharing).
-#[derive(Clone)]
-struct SharedProject {
+/// A project download in progress on a guest: the payload (the file, or a delta against `base`).
+struct Incoming {
     hash: String,
-    bytes: Arc<Vec<u8>>,
+    total: u64,
+    bytes: Vec<u8>,
+    last: usize,
+    base: Option<String>,
 }
+
+impl Incoming {
+    fn from_begin(t: &str) -> Option<Incoming> {
+        let v = serde_json::from_str::<Value>(t).ok()?;
+        let hash = v.get("hash")?.as_str()?.to_string();
+        let total = v.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let base = v.get("base").and_then(Value::as_str).filter(|b| transfer::is_hash(b)).map(String::from);
+        Some(Incoming { hash, total, bytes: Vec::with_capacity(total as usize), last: 0, base })
+    }
+    /// Append a part; Some(progress) every 256 KiB and at the end.
+    fn push(&mut self, b: &[u8]) -> Option<NetEvent> {
+        self.bytes.extend_from_slice(b);
+        if self.bytes.len() - self.last >= 256 * 1024 || self.bytes.len() as u64 >= self.total {
+            self.last = self.bytes.len();
+            return Some(NetEvent::Progress { received: self.bytes.len() as u64, total: self.total });
+        }
+        None
+    }
+    /// Done: rebuild (delta) and cache the file, keep it for the editor. size 0 = rebuilding failed
+    /// (the editor asks for the whole file then).
+    fn finish(self, cache: &std::path::Path, received: &Mutex<HashMap<String, Vec<u8>>>) -> NetEvent {
+        let hash = self.hash.clone();
+        match transfer::finish(cache, &self.hash, self.base.as_deref(), self.bytes) {
+            Some(bytes) => {
+                let size = bytes.len() as u64;
+                let mut r = received.lock().unwrap();
+                r.clear(); // keep only the latest download
+                r.insert(hash.clone(), bytes);
+                NetEvent::Project { hash, size }
+            }
+            None => NetEvent::Project { hash, size: 0 },
+        }
+    }
+}
+
+mod transfer;
 
 /// A UPnP port mapping we made on the router (removed when hosting stops).
 struct Upnp {
@@ -66,16 +104,19 @@ struct Upnp {
 struct AppState {
     /// the editor's direct connection: generation (stale events are dropped) and its event channel
     p2p: Mutex<Option<(u64, Channel<NetEvent>)>>,
-    /// a project being downloaded over a direct connection (hash, total, bytes, last progress)
-    p2p_in: Mutex<Option<(String, u64, Vec<u8>, usize)>>,
+    /// a project being downloaded over a direct connection
+    p2p_in: Mutex<Option<Incoming>>,
     upnp: Mutex<Option<Upnp>>,
     /// LAN discovery responder while hosting
     lan: Mutex<Option<JoinHandle<()>>>,
-    shared_project: Arc<Mutex<Option<SharedProject>>>,
+    /// host side: the shared project, its earlier versions and deltas between them (D73)
+    versions: Arc<Mutex<transfer::Versions>>,
     /// host side: chunks of a project being handed over by the editor (hash, bytes so far)
     upload: Mutex<Option<(String, Vec<u8>)>>,
     /// client side: projects downloaded from the host, waiting to be opened (hash -> bytes)
     received: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// the editor's loopback file endpoint (port, token), D73
+    bulk: Mutex<Option<(u16, String)>>,
     config: Mutex<Value>,
     room: Mutex<Value>,
     editor_status: Mutex<Value>,
@@ -127,6 +168,7 @@ fn app_state(state: tauri::State<AppState>) -> Value {
         "room": state.room.lock().unwrap().clone(),
         "allowGuests": state.allow_guests,
         "version": env!("CARGO_PKG_VERSION"),
+        "bulk": state.bulk.lock().unwrap().as_ref().map(|(port, token)| json!({ "port": port, "token": token })),
     })
 }
 
@@ -339,6 +381,7 @@ fn stop_client(state: &AppState, label: &str) {
 #[tauri::command]
 fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String, on_event: Channel<NetEvent>) -> Result<(), String> {
     let received = state.received.clone();
+    let cache = transfer::cache_dir(&data_dir(window.app_handle()));
     let label = window.label().to_string();
     stop_client(&state, &label);
     if url.starts_with("p2p:") {
@@ -350,7 +393,7 @@ fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String
     let (tx, mut rx) = unbounded_channel::<Message>();
     let ch = on_event.clone();
     let task = tauri::async_runtime::spawn(async move {
-        let conn = tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::connect_async(url.as_str())).await;
+        let conn = tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::connect_async_with_config(url.as_str(), Some(ws_config()), true)).await;
         let ws = match conn {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(e)) => {
@@ -366,35 +409,25 @@ fn net_connect(window: WebviewWindow, state: tauri::State<AppState>, url: String
         let (mut write, mut read) = ws.split();
         let mut ping = tokio::time::interval(Duration::from_secs(20));
         ping.tick().await;
-        // project download: (hash, total, bytes so far, bytes at last progress report)
-        let mut incoming_project: Option<(String, u64, Vec<u8>, usize)> = None;
+        // project download in progress (the file, or a delta against a cached version, D73)
+        let mut incoming_project: Option<Incoming> = None;
         let reason = loop {
             tokio::select! {
                 incoming = read.next() => match incoming {
                     Some(Ok(Message::Text(t))) if msg_type(&t) == Some("project.begin") => {
-                        let total = serde_json::from_str::<Value>(&t).ok().and_then(|v| v.get("size")?.as_u64()).unwrap_or(0);
-                        if let Some(hash) = json_str(&t, "hash") {
-                            incoming_project = Some((hash, total, Vec::with_capacity(total as usize), 0));
-                            let _ = ch.send(NetEvent::Progress { received: 0, total });
+                        if let Some(inc) = Incoming::from_begin(&t) {
+                            let _ = ch.send(NetEvent::Progress { received: 0, total: inc.total });
+                            incoming_project = Some(inc);
                         }
                     }
                     Some(Ok(Message::Text(t))) if msg_type(&t) == Some("project.end") => {
-                        if let Some((hash, _, bytes, _)) = incoming_project.take() {
-                            let size = bytes.len() as u64;
-                            let mut r = received.lock().unwrap();
-                            r.clear(); // keep only the latest download
-                            r.insert(hash.clone(), bytes);
-                            drop(r);
-                            let _ = ch.send(NetEvent::Project { hash, size });
+                        if let Some(inc) = incoming_project.take() {
+                            let _ = ch.send(inc.finish(&cache, &received));
                         }
                     }
                     Some(Ok(Message::Binary(b))) => {
-                        if let Some((_, total, bytes, last)) = incoming_project.as_mut() {
-                            bytes.extend_from_slice(&b);
-                            if bytes.len() - *last >= 256 * 1024 || bytes.len() as u64 >= *total {
-                                *last = bytes.len();
-                                let _ = ch.send(NetEvent::Progress { received: bytes.len() as u64, total: *total });
-                            }
+                        if let Some(ev) = incoming_project.as_mut().and_then(|inc| inc.push(&b)) {
+                            let _ = ch.send(ev);
                         }
                     }
                     Some(Ok(Message::Text(t))) => { let _ = ch.send(NetEvent::Msg { data: t.to_string() }); }
@@ -451,7 +484,7 @@ fn p2p_connect(window: WebviewWindow, state: &AppState, url: String, on_event: C
 /// Home window → the editor's direct connection: open / msg / close, and project download frames.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn p2p_event(state: tauri::State<AppState>, gen: u64, kind: String, data: Option<String>, hash: Option<String>, total: Option<u64>) {
+fn p2p_event(app: AppHandle, state: tauri::State<AppState>, gen: u64, kind: String, data: Option<String>, hash: Option<String>, total: Option<u64>, base: Option<String>) {
     let guard = state.p2p.lock().unwrap();
     let Some((g, ch)) = guard.as_ref() else { return };
     if *g != gen {
@@ -472,7 +505,8 @@ fn p2p_event(state: tauri::State<AppState>, gen: u64, kind: String, data: Option
         "project_begin" => {
             if let Some(h) = hash {
                 let t = total.unwrap_or(0);
-                *state.p2p_in.lock().unwrap() = Some((h, t, Vec::with_capacity(t as usize), 0));
+                let base = base.filter(|b| transfer::is_hash(b));
+                *state.p2p_in.lock().unwrap() = Some(Incoming { hash: h, total: t, bytes: Vec::with_capacity(t as usize), last: 0, base });
                 let _ = ch.send(NetEvent::Progress { received: 0, total: t });
             }
         }
@@ -480,23 +514,13 @@ fn p2p_event(state: tauri::State<AppState>, gen: u64, kind: String, data: Option
             use base64::Engine;
             let Some(d) = data else { return };
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(d) else { return };
-            let mut inc = state.p2p_in.lock().unwrap();
-            if let Some((_, t, buf, last)) = inc.as_mut() {
-                buf.extend_from_slice(&bytes);
-                if buf.len() - *last >= 256 * 1024 || buf.len() as u64 >= *t {
-                    *last = buf.len();
-                    let _ = ch.send(NetEvent::Progress { received: buf.len() as u64, total: *t });
-                }
+            if let Some(ev) = state.p2p_in.lock().unwrap().as_mut().and_then(|inc| inc.push(&bytes)) {
+                let _ = ch.send(ev);
             }
         }
         "project_end" => {
-            if let Some((h, _, bytes, _)) = state.p2p_in.lock().unwrap().take() {
-                let size = bytes.len() as u64;
-                let mut r = state.received.lock().unwrap();
-                r.clear();
-                r.insert(h.clone(), bytes);
-                drop(r);
-                let _ = ch.send(NetEvent::Project { hash: h, size });
+            if let Some(inc) = state.p2p_in.lock().unwrap().take() {
+                let _ = ch.send(inc.finish(&transfer::cache_dir(&data_dir(&app)), &state.received));
             }
         }
         _ => {}
@@ -533,6 +557,15 @@ enum HostEvent {
 
 static CONN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Room connections carry whole images (a big Sprite frame is one blob.put message, base64). The
+/// library's defaults (16 MiB frames) closed the connection on a 14 MB image, and edits sent meanwhile
+/// were lost (owner round 13, live test). Same limit both ways, well above the room's blob limits.
+fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(512 << 20))
+        .max_frame_size(Some(512 << 20))
+}
+
 #[tauri::command]
 async fn host_start(state: tauri::State<'_, AppState>, port: u16, on_event: Channel<HostEvent>) -> Result<u16, String> {
     if let Some(h) = state.host.lock().unwrap().take() {
@@ -549,7 +582,7 @@ async fn host_start(state: tauri::State<'_, AppState>, port: u16, on_event: Chan
     let conns: Arc<Mutex<HashMap<String, UnboundedSender<Message>>>> = Arc::default();
     let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
     let (c2, t2) = (conns.clone(), tasks.clone());
-    let shared = state.shared_project.clone();
+    let shared = state.versions.clone();
     let accept = tauri::async_runtime::spawn(async move {
         loop {
             let Ok((stream, addr)) = listener.accept().await else { continue };
@@ -559,7 +592,7 @@ async fn host_start(state: tauri::State<'_, AppState>, port: u16, on_event: Chan
             let conns = c2.clone();
             let shared = shared.clone();
             let task = tauri::async_runtime::spawn(async move {
-                let Ok(Ok(ws)) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async(stream)).await else { return };
+                let Ok(Ok(ws)) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::accept_async_with_config(stream, Some(ws_config()))).await else { return };
                 let id = format!("c{}", CONN_COUNTER.fetch_add(1, Ordering::Relaxed));
                 let (tx, mut rx) = unbounded_channel::<Message>();
                 conns.lock().unwrap().insert(id.clone(), tx);
@@ -573,9 +606,14 @@ async fn host_start(state: tauri::State<'_, AppState>, port: u16, on_event: Chan
                             // Project download: served here, straight from memory (not via the room).
                             Some(Ok(Message::Text(t))) if msg_type(&t) == Some("project.get") => {
                                 let want = json_str(&t, "hash");
-                                let have = shared.lock().unwrap().clone();
-                                let ok = match (&want, have) {
-                                    (Some(h), Some(p)) if *h == p.hash => send_project(&mut write, &p).await.is_ok(),
+                                let have = have_list(&t);
+                                // computing a delta takes a moment on big projects: off the async threads
+                                let payload = match want.clone() {
+                                    Some(w) => { let shared = shared.clone(); tokio::task::spawn_blocking(move || shared.lock().unwrap().payload(&w, &have)).await.ok().flatten() }
+                                    None => None,
+                                };
+                                let ok = match (&want, payload) {
+                                    (Some(h), Some(p)) => send_project(&mut write, h, &p).await.is_ok(),
                                     _ => write.send(Message::text(json!({ "t": "project.missing", "hash": want }).to_string())).await.is_ok(),
                                 };
                                 if !ok { break; }
@@ -660,24 +698,61 @@ fn host_port(state: tauri::State<AppState>) -> Option<u16> {
 }
 
 // ------------------------------------------------------------------------------------------
-// Project sharing: the host's editor hands its .c3p here (base64 chunks, which work over the
-// editor page's IPC fallback); collaborators download it over their room connection.
+// Project sharing: the host's editor hands its .c3p to the app (the loopback endpoint, or base64
+// chunks over the editor page's IPC fallback); collaborators download it over their room
+// connection, as a delta against a version they have when that's smaller (D73).
 // ------------------------------------------------------------------------------------------
 
-const PROJECT_CHUNK: usize = 256 * 1024;
+const PROJECT_CHUNK: usize = 1024 * 1024;
 
-async fn send_project<S>(w: &mut S, p: &SharedProject) -> Result<(), S::Error>
+/// The "have" list of a project.get: hashes the guest has cached, newest first (at most 4).
+fn have_list(t: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(t)
+        .ok()
+        .and_then(|v| v.get("have")?.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|h| h.as_str().filter(|h| transfer::is_hash(h)).map(String::from))
+        .take(4)
+        .collect()
+}
+
+async fn send_project<S>(w: &mut S, hash: &str, p: &transfer::Payload) -> Result<(), S::Error>
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    w.send(Message::text(json!({ "t": "project.begin", "hash": p.hash, "size": p.bytes.len() }).to_string())).await?;
+    w.send(Message::text(json!({ "t": "project.begin", "hash": hash, "size": p.bytes.len(), "base": p.base, "full": p.full }).to_string())).await?;
     for chunk in p.bytes.chunks(PROJECT_CHUNK) {
         w.send(Message::Binary(chunk.to_vec().into())).await?;
     }
-    w.send(Message::text(json!({ "t": "project.end", "hash": p.hash }).to_string())).await
+    w.send(Message::text(json!({ "t": "project.end", "hash": hash }).to_string())).await
+}
+
+/// The editor's loopback file endpoint (D73): uploads of the host's project, and downloaded
+/// projects for the editor to open, as raw bytes instead of base64 over IPC.
+fn start_bulk(app: &AppHandle) {
+    let (h1, h2) = (app.clone(), app.clone());
+    let bulk = Arc::new(transfer::Bulk {
+        token: transfer::token(),
+        on_put: Box::new(move |hash, bytes| set_shared(&h1.state::<AppState>(), hash, bytes)),
+        take: Box::new(move |hash| h2.state::<AppState>().received.lock().unwrap().remove(hash)),
+    });
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let token = bulk.token.clone();
+        if let Some(port) = transfer::serve(bulk).await {
+            *app.state::<AppState>().bulk.lock().unwrap() = Some((port, token));
+        }
+    });
+}
+
+/// The host's editor finished handing over a project: it becomes the one served.
+fn set_shared(state: &AppState, hash: String, bytes: Vec<u8>) {
+    state.versions.lock().unwrap().set_current(transfer::Version { hash, bytes: Arc::new(bytes) });
 }
 
 /// Host's editor: one base64 chunk of the project (index 0 starts a new upload; `last` finishes it).
+/// The fallback when the loopback endpoint can't be reached.
 #[tauri::command]
 fn project_put(state: tauri::State<AppState>, hash: String, index: u32, last: bool, data: String) -> Result<(), String> {
     use base64::Engine;
@@ -693,29 +768,32 @@ fn project_put(state: tauri::State<AppState>, hash: String, index: u32, last: bo
     buf.extend_from_slice(&bytes);
     if last {
         let (hash, bytes) = up.take().unwrap();
-        *state.shared_project.lock().unwrap() = Some(SharedProject { hash, bytes: Arc::new(bytes) });
+        drop(up);
+        set_shared(&state, hash, bytes);
     }
     Ok(())
 }
 
-/// Host's home window: one base64 chunk (256 KiB) of the shared project, for a collaborator on a
-/// direct connection (D65). None if that project isn't the shared one or the index is past the end.
+/// Host's home window: one base64 chunk (1 MiB) of what a collaborator on a direct connection
+/// (D65) downloads: the project, or a delta against a version in `have` (D73). Null if that project
+/// isn't the shared one or the index is past the end. Async: the first call may compute a delta.
 #[tauri::command]
-fn project_chunk(state: tauri::State<AppState>, hash: String, index: u32) -> Option<(u64, String)> {
+async fn project_chunk(state: tauri::State<'_, AppState>, hash: String, index: u32, have: Option<Vec<String>>) -> Result<Option<Value>, String> {
     use base64::Engine;
-    let p = state.shared_project.lock().unwrap().clone()?;
-    if p.hash != hash {
-        return None;
-    }
+    let versions = state.versions.clone();
+    let have: Vec<String> = have.unwrap_or_default().into_iter().filter(|h| transfer::is_hash(h)).take(4).collect();
+    let p = tokio::task::spawn_blocking(move || versions.lock().unwrap().payload(&hash, &have)).await.map_err(|e| e.to_string())?;
+    let Some(p) = p else { return Ok(None) };
     let start = index as usize * PROJECT_CHUNK;
     if start >= p.bytes.len() && !(start == 0 && p.bytes.is_empty()) {
-        return None;
+        return Ok(None);
     }
     let end = (start + PROJECT_CHUNK).min(p.bytes.len());
-    Some((p.bytes.len() as u64, base64::engine::general_purpose::STANDARD.encode(&p.bytes[start..end])))
+    Ok(Some(json!({ "size": p.bytes.len(), "base": p.base, "full": p.full, "data": base64::engine::general_purpose::STANDARD.encode(&p.bytes[start..end]) })))
 }
 
 /// Client's editor: one base64 chunk (1 MiB) of a downloaded project; None when past the end.
+/// The fallback when the loopback endpoint can't be reached.
 #[tauri::command]
 fn project_take(state: tauri::State<AppState>, hash: String, index: u32) -> Option<String> {
     use base64::Engine;
@@ -729,6 +807,22 @@ fn project_take(state: tauri::State<AppState>, hash: String, index: u32) -> Opti
     }
     let end = (start + CHUNK).min(bytes.len());
     Some(base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]))
+}
+
+/// Client's editor: the project versions this computer has cached, newest first (D73).
+#[tauri::command]
+fn project_cached(app: AppHandle) -> Vec<String> {
+    transfer::cached(&transfer::cache_dir(&data_dir(&app)))
+}
+
+/// Client's editor: open a cached version without downloading it; false if it isn't cached.
+#[tauri::command]
+fn project_from_cache(app: AppHandle, state: tauri::State<AppState>, hash: String) -> bool {
+    let Some(bytes) = transfer::cache_read(&transfer::cache_dir(&data_dir(&app)), &hash) else { return false };
+    let mut r = state.received.lock().unwrap();
+    r.clear();
+    r.insert(hash, bytes);
+    true
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1007,10 +1101,11 @@ pub fn run() {
             get_config, set_config, app_state, set_room, leave_room, get_room, editor_status, get_editor_status,
             show_home, open_editor, net_connect, net_send, net_close, host_start, host_send, host_drop, host_stop,
             host_port, room_load, room_save, room_forget, local_addresses, project_put, project_take,
-            p2p_event, project_chunk, upnp_open, upnp_close, lan_announce, lan_scan
+            p2p_event, project_chunk, upnp_open, upnp_close, lan_announce, lan_scan, project_cached, project_from_cache
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            start_bulk(&handle);
             // CC_PROFILE=<name>: a separate profile (config, rooms and Construct sign-in), so two
             // copies of the app can run side by side for testing.
             if let Ok(p) = std::env::var("CC_PROFILE") {

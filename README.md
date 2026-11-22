@@ -8,9 +8,11 @@ Live collaboration for the **Construct 3** editor, in the spirit of Roblox Studi
 
 It's **one small desktop app** for Windows and macOS (Tauri, ~10 MB). The app opens Construct in its own window with collaboration built in, hosts or joins rooms with one click, and installs its Construct addon for you. Users: see the [user guide](docs/USER-GUIDE.md).
 
-> Status: **v0.4.2, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), tilemap painting, addon install, preview and the crash guard. Image sync is written but not yet tested on a real setup. macOS support is ready (v0.4.1) but hasn't been run on a Mac yet.
+> Status: **v0.4.3, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), tilemap painting, addon install, preview and the crash guard. Image sync is written but not yet tested on a real setup. macOS support is ready (v0.4.1) but hasn't been run on a Mac yet.
 
 ## Quick start (developers)
+
+**0.4.3:** when the host closes the project, everyone's closes. Project downloads are much faster: the file moves between the editor and the app directly, and you only download what changed since a version you already have. Big images no longer drop the connection.
 
 **0.4.2:** families' behaviors, effects and instance variables sync, and so do their values. A settings change that can't be applied no longer holds up the others. Fixed an editor crash when event changes arrived very fast.
 

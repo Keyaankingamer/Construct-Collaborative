@@ -47,6 +47,11 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.4.3:**
+- **Closing together:** when the host closes the project, it closes for everyone in the room.
+- **Faster downloads:** projects open several times faster. Your app keeps the last few versions you downloaded, so getting an update or the same project again only downloads what changed (often a few KB).
+- **Fixed:** sharing a very big image (around 14 MB or more) could disconnect the host for a moment and lose edits made at that moment.
+
 **0.4.2:**
 - **Families sync:** a family's behaviors, effects and instance variables, and their values. Edit them with the family selected in the Project Bar or on any of its objects.
 - **One stuck change no longer holds up the rest:** if a change can't be applied on your copy, the yellow banner names it and offers **Retry**, and other changes keep arriving.

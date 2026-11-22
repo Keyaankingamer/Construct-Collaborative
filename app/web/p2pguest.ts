@@ -4,6 +4,7 @@
 // connection: reconnecting (e.g. after the project reopens) is just "\u0002open" again.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { bytesToB64 } from "@cc/shared";
 import { CTRL_CLOSE, CTRL_OPEN, decodeManual, encodeManual } from "./p2putil.js";
 import { Pipe, gathered, newPeer, routeOf } from "./rtc.js";
 import { Rendezvous, type SignalMsg } from "./signal.js";
@@ -37,8 +38,32 @@ export class P2PGuest {
     this.onStatus();
   }
 
-  private ev(kind: string, extra: { data?: string; hash?: string; total?: number } = {}) {
-    void invoke("p2p_event", { gen: this.gen, kind, data: extra.data ?? null, hash: extra.hash ?? null, total: extra.total ?? null }).catch(() => {});
+  /** Events reach the app one after another, in order (a project's parts before its end). */
+  private evChain: Promise<unknown> = Promise.resolve();
+  private ev(kind: string, extra: { data?: string; hash?: string; total?: number; base?: string | null } = {}) {
+    if (kind !== "project_data") this.flushParts();
+    const args = { gen: this.gen, kind, data: extra.data ?? null, hash: extra.hash ?? null, total: extra.total ?? null, base: extra.base ?? null };
+    this.evChain = this.evChain.then(() => invoke("p2p_event", args)).catch(() => {});
+  }
+  /** Project parts arrive in 64 KB messages: handed to the app 1 MB at a time (one call each, D73). */
+  private parts: Uint8Array[] = [];
+  private partBytes = 0;
+  private addPart(b: ArrayBuffer) {
+    this.parts.push(new Uint8Array(b));
+    this.partBytes += b.byteLength;
+    if (this.partBytes >= 1024 * 1024) this.flushParts();
+  }
+  private flushParts() {
+    if (!this.parts.length) return;
+    const all = new Uint8Array(this.partBytes);
+    let o = 0;
+    for (const p of this.parts) {
+      all.set(p, o);
+      o += p.length;
+    }
+    this.parts = [];
+    this.partBytes = 0;
+    this.ev("project_data", { data: bytesToB64(all) });
   }
 
   private onApp(p: AppEvent) {
@@ -149,7 +174,7 @@ export class P2PGuest {
     this.lastFail = "";
     this.pipe = pipe;
     pipe.onText = (s) => this.fromHost(s);
-    pipe.onBinary = (b) => this.ev("project_data", { data: toB64(new Uint8Array(b)) });
+    pipe.onBinary = (b) => this.addPart(b);
     pipe.onClose = (why) => {
       if (this.pipe !== pipe) return;
       this.pipe = null;
@@ -164,8 +189,8 @@ export class P2PGuest {
   private fromHost(s: string) {
     if (s.startsWith('{"t":"project.begin"') || s.startsWith('{"t":"project.end"')) {
       try {
-        const m = JSON.parse(s) as { t: string; hash?: string; size?: number };
-        if (m.t === "project.begin") return this.ev("project_begin", { hash: m.hash, total: m.size ?? 0 });
+        const m = JSON.parse(s) as { t: string; hash?: string; size?: number; base?: string | null };
+        if (m.t === "project.begin") return this.ev("project_begin", { hash: m.hash, total: m.size ?? 0, base: m.base ?? null });
         if (m.t === "project.end") return this.ev("project_end", { hash: m.hash });
       } catch {
         /* fall through */
@@ -191,10 +216,4 @@ export class P2PGuest {
     const reply = await encodeManual("answer", { id: o.id, sdp: await gathered(pc) });
     return { reply, url: `p2p:manual:${o.id}` };
   }
-}
-
-function toB64(b: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return btoa(s);
 }
