@@ -448,6 +448,21 @@ Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the 
 
 ## 10. Handoff log
 
+### 2026-11-22 · Installer for a remote tester (Claude Opus 5.5), v0.4.2
+- **Owner:** an installer for a friend on Windows, far away, without the source.
+- **Checked the shipped installer itself** (unpacked with 7-Zip, so the real artifact):
+  - one self-contained exe (core, home window and addon embedded);
+  - WebView2 is downloaded silently if missing.
+- **Clean-profile run:** ran that exe twice from a temp folder with fresh profiles (no source tree, no saved settings). The flow worked end to end:
+  - the fresh profile asked for a name first;
+  - host by invite code, join by code: both live;
+  - Construct offered the addon; Install → OK → reload: both rejoined by themselves;
+  - the friend downloaded the host's project;
+  - an event row arrived.
+  - `CC_ALLOW_GUESTS=1` was set because these profiles weren't signed in to Construct. Real use needs both signed in, same tier.
+- **Delivered:** the installer and a plain how-to (`Construct Collab - how to join.txt`) in the owner's Downloads.
+- **Not covered:** two different networks (still ⬜ in the status board) and a PC that never had WebView2.
+
 ### 2026-11-22 · Owner round 12 (Claude Opus 5.5), v0.4.2
 - **Owner:** "object properties aren't syncing… maybe families… even their behavior values for their object type won't sync", plus a crash report from fast event edits ("cannot select detached view").
 - **Found with two copies** (Hero, a Sprite in family Actors):
