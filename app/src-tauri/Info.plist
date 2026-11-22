@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the app's Info.plist by Tauri (macOS). -->
+<plist version="1.0">
+<dict>
+  <!-- macOS 15+ asks before an app talks to devices on the local network (joining a room by a
+       LAN address, hosting, "Rooms on your network"). -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Construct Collab connects you to rooms hosted by people on your network, and lists them under Join a room.</string>
+</dict>
+</plist>

@@ -3,7 +3,7 @@
 import { digestsMatch, textOn, type EventItems, type EventOp, type MemberState, type Path, type SheetDigest, type TypingState } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
-import { debounce, every, h, isShown, isVisible, log, nextFrame, quiet, sleep, Smoother, synthClick, synthCopy, synthKey, synthPaste, throttle } from "../dom.js";
+import { debounce, every, h, isShown, isVisible, log, nextFrame, primaryMod, quiet, sleep, Smoother, synthClick, synthCopy, synthKey, synthPaste, throttle } from "../dom.js";
 import { findSheetPane, getActiveDoc } from "../editor.js";
 import { health } from "../health.js";
 import { avatar } from "../ui/ui.js";
@@ -239,7 +239,7 @@ export class EventSheetSync {
       const n = nodeAt(tree, where);
       if (!n || seen.has(where.join())) return;
       seen.add(where.join());
-      synthClick(n.target, first ? {} : { ctrlKey: true });
+      synthClick(n.target, first ? {} : primaryMod());
       first = false;
     });
   }

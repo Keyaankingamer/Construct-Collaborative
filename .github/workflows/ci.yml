@@ -59,6 +59,13 @@ jobs:
       # tauri build runs `node ../tools/build.mjs` first (beforeBuildCommand)
       - run: npx tauri build ${{ matrix.args }}
         working-directory: app
+      # macOS: check the bundle carries the merged Info.plist keys and a (ad-hoc) signature
+      - if: matrix.os == 'macos-latest'
+        run: |
+          app=$(ls -d app/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app)
+          plutil -p "$app/Contents/Info.plist" | grep -E "NSLocalNetworkUsageDescription|LSMinimumSystemVersion"
+          codesign --verify --deep --verbose=2 "$app"
+          lipo -info "$app/Contents/MacOS/"*
       - uses: actions/upload-artifact@v4
         with:
           name: construct-collab-${{ matrix.os }}
@@ -83,5 +90,5 @@ jobs:
           body: |
             Construct Collab ${{ github.ref_name }}: live collaboration for the Construct 3 editor (unofficial).
             - Windows: run the `_x64-setup.exe` (SmartScreen: More info → Run anyway; not code-signed yet).
-            - macOS: open the `.dmg`, drag the app to Applications, then right-click → Open the first time (not notarised yet).
+            - macOS 12+ (Apple Silicon and Intel, one universal app): open the `.dmg` and drag the app to Applications. It isn't notarised yet, so the first time: right-click it → Open (macOS 14 and earlier), or open it once, then System Settings → Privacy & Security → **Open Anyway** (macOS 15+). Allow incoming connections and local network access when asked (needed to host and to find rooms on your network).
             See docs/USER-GUIDE.md.

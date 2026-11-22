@@ -3,6 +3,12 @@
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
+/** Mac the way Construct decides it (user agent "Mac OS X", not a touch iPad; verified r506.4
+ *  source). On a Mac, Construct reads Cmd (metaKey) where it reads Ctrl elsewhere. */
+export const IS_MAC = typeof navigator !== "undefined" && /mac\s+os\s+x/i.test(navigator.userAgent) && !(navigator.maxTouchPoints > 2);
+/** The add-to-selection modifier: Cmd on a Mac, Ctrl elsewhere. */
+export const primaryMod = (): { ctrlKey?: boolean; metaKey?: boolean } => (IS_MAC ? { metaKey: true } : { ctrlKey: true });
+
 export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   props: Record<string, unknown> = {},
@@ -20,7 +26,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** Synthetic mouse click sequence that Construct's event sheet accepts (verified r506.4). */
-export function synthClick(el: Element, mods: { ctrlKey?: boolean; shiftKey?: boolean } = {}) {
+export function synthClick(el: Element, mods: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean } = {}) {
   const r = el.getBoundingClientRect();
   const o: PointerEventInit = {
     bubbles: true,

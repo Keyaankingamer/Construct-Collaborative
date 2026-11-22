@@ -200,9 +200,10 @@ fn build_editor(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .min_inner_size(900.0, 600.0)
         .maximized(true)
         .initialization_script(CORE_JS);
-    #[cfg(any(windows, target_os = "linux"))]
-    if let Some(dir) = app.state::<AppState>().profile_dir.lock().unwrap().clone() {
-        b = b.data_directory(dir.join("webview"));
+    b = webview_setup(app, b);
+    #[cfg(target_os = "macos")]
+    {
+        b = b.user_agent(safari_ua());
     }
     b = b.on_download(|_webview, _event| true);
     // Construct opens previews (and some sign-in/cloud dialogs) with window.open and talks to them
@@ -211,14 +212,18 @@ fn build_editor(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let app_ = app.clone();
     b = b.on_new_window(move |url, features| {
         let n = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let built = WebviewWindowBuilder::new(&app_, format!("popup-{n}"), WebviewUrl::External("about:blank".parse().expect("valid url")))
+        // macOS: the popup shares the editor's script setup (WKWebView's opener configuration), so
+        // POPUP_JS isn't added there, and core.js runs in it but exits (not the editor page).
+        let pb = WebviewWindowBuilder::new(&app_, format!("popup-{n}"), WebviewUrl::External("about:blank".parse().expect("valid url")))
             .window_features(features)
             .initialization_script(POPUP_JS)
             .title(url.host_str().unwrap_or("Construct 3"))
             .on_document_title_changed(|w, title| {
                 let _ = w.set_title(&title);
-            })
-            .build();
+            });
+        #[cfg(target_os = "macos")]
+        let pb = pb.user_agent(safari_ua());
+        let built = pb.build();
         match built {
             Ok(window) => tauri::webview::NewWindowResponse::Create { window },
             Err(_) => tauri::webview::NewWindowResponse::Allow,
@@ -228,6 +233,58 @@ fn build_editor(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 static POPUP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Settings every window of ours gets: per-profile browser storage (CC_PROFILE test copies) and
+/// no background throttling. The home window runs the room while hidden, and the editor applies
+/// others' edits while you're in another app. WebKit throttles or suspends a hidden/covered
+/// webview by default; this turns that off on macOS 14+ (no-op elsewhere: WebView2 measured
+/// full speed hidden, RESEARCH round 11).
+fn webview_setup<'a, M: Manager<tauri::Wry>>(app: &AppHandle, b: WebviewWindowBuilder<'a, tauri::Wry, M>) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
+    let dir = app.state::<AppState>().profile_dir.lock().unwrap().clone();
+    #[cfg(any(windows, target_os = "linux"))]
+    let b = match dir {
+        Some(dir) => b.data_directory(dir.join("webview")),
+        None => b,
+    };
+    // WKWebView has no data folder; a named data store instead (macOS 14+, else the default store)
+    #[cfg(target_os = "macos")]
+    let b = match dir {
+        Some(dir) => b.data_store_identifier(store_id(&dir.to_string_lossy())),
+        None => b,
+    };
+    b.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+}
+
+/// A stable 16-byte id for a profile path (FNV-1a, two seeds).
+#[cfg(target_os = "macos")]
+fn store_id(s: &str) -> [u8; 16] {
+    let h = |seed: u64| s.bytes().fold(seed, |h, c| (h ^ c as u64).wrapping_mul(0x0100_0000_01b3));
+    let mut id = [0u8; 16];
+    id[..8].copy_from_slice(&h(0xcbf2_9ce4_8422_2325).to_le_bytes());
+    id[8..].copy_from_slice(&h(0x8422_2325_cbf2_9ce4).to_le_bytes());
+    id
+}
+
+/// Safari's user agent (with this Mac's Safari version). An app's WKWebView reports itself
+/// without "Version/… Safari/…", so Construct's browser check finds no known browser ("WebKit"
+/// engine only) and skips its Safari handling; the engine IS Safari's (verified r506.4 source:
+/// browser = "Safari" needs "safari/" in the user agent; Mac = "Mac OS X", which also switches
+/// Ctrl shortcuts and multi-select to Cmd).
+#[cfg(target_os = "macos")]
+fn safari_ua() -> &'static str {
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| {
+        let v = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "/Applications/Safari.app/Contents/Info", "CFBundleShortVersionString"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            .unwrap_or_else(|| "17.0".into());
+        format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{v} Safari/605.1.15")
+    })
+}
 
 /// Popups (game previews) must not see WebView2's `chrome.webview` host bridge: Construct's runtime
 /// takes it to mean "running inside Construct's own Windows desktop export", messages the host and
@@ -968,16 +1025,12 @@ pub fn run() {
                     *handle.state::<AppState>().config.lock().unwrap() = v;
                 }
             }
-            let mut b = WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
+            let b = WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
                 .title("Construct Collab")
                 .inner_size(460.0, 760.0)
                 .min_inner_size(400.0, 560.0)
                 .resizable(true);
-            #[cfg(any(windows, target_os = "linux"))]
-            if let Some(dir) = handle.state::<AppState>().profile_dir.lock().unwrap().clone() {
-                b = b.data_directory(dir.join("webview"));
-            }
-            b.build()?;
+            webview_setup(&handle, b).build()?;
             Ok(())
         })
         .on_window_event(|window, event| {

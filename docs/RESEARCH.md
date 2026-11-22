@@ -501,3 +501,16 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **`bufferedamountlow` didn't fire reliably** on WebView2 data channels: waiting for it at a 1 MB high-water mark stalled into a 1 s fallback each time. Keep the buffer high (8 MB; Chrome closes a channel past 16 MB) and use a short fallback timer.
 - ✅ **A hidden (title bar X) app window keeps running at full speed:** `document.visibilityState` stays "visible", and sync through it measured the same. Script `window.close()` destroys the webview instead.
 - 🧪 Hole punching across two real NATs: not testable on one PC (STUN only, no TURN). Symmetric NATs (some mobile/corporate networks) will fail; the UI then suggests UPnP or a VPN.
+
+## macOS findings (2026-11-22, from Construct r506.4's own scripts and wry 0.57.2's source; not run on a Mac yet)
+- ✅ **Construct's OS check is the user agent:** `/mac\s+os\s+x/i` → "macOS" (a device with more than 2 touch points → iOS). On Mac/iOS, the "primary modifier" check reads `metaKey` instead of `ctrlKey` (add-to-selection clicks, shortcuts). Shortcut labels say "cmd".
+- ✅ **Construct's browser check needs "Safari/" in the user agent** to detect "Safari", and "Version/x" for its version. An app's WKWebView user agent ends at "(KHTML, like Gecko)", so Construct would see an unknown browser on the WebKit engine. The app sends Safari's own user agent.
+- ✅ **Construct's runtime wrapper detection is by export type**, not by what the page sees. The "macos-wkwebview" export alone uses `webkit.messageHandlers.C3Wrapper`. A preview's export type is preview, so Tauri's `webkit.messageHandlers.ipc` can't make previews hang. That differs from WebView2's `chrome.webview`, which the runtime checks for directly.
+- ✅ **Delete works on every OS:** the editor maps a virtual "delete" key to a group of key codes, so the synthetic Delete (46) works everywhere.
+- 📘 **wry (macOS): a popup made with `window_features` reuses the opener's WKWebViewConfiguration**, including its user content controller. It runs the opener's init scripts (our core.js), and its own init scripts and IPC handler are skipped. The core therefore exits when `window.opener` is set.
+- 📘 **wry macOS-14-only options:**
+  - `background_throttling(Disabled)` sets WKPreferences `inactiveSchedulingPolicy` = none.
+  - `data_store_identifier` (WKWebsiteDataStore forIdentifier); older versions fall back to the default store.
+  - Downloads go to the Downloads folder (numbered if the name exists).
+- 🧪 WebRTC data channels in a macOS WKWebView are expected on 12+. The home window switches codes off if `RTCPeerConnection` is missing.
+- 🧪 WebKit stack frames for an injected (user) script carry the `//# sourceURL` name or `user-script:<n>`. The crash guard accepts both.

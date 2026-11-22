@@ -5,6 +5,7 @@ import { DEFAULT_PORT, PALETTE, textOn } from "@cc/shared";
 import { Hub } from "./hub.js";
 import { P2PGuest } from "./p2pguest.js";
 import { makeInviteCode, manualKind, parseInviteCode } from "./p2putil.js";
+import { NO_RTC, RTC_AVAILABLE } from "./rtc.js";
 import { toWsUrl } from "./util.js";
 
 interface Profile {
@@ -147,6 +148,7 @@ async function join(addrIn?: string) {
   // A manual code from the host (D65): make our reply, show it, and join; the connection opens
   // when the host pastes the reply.
   const mk = manualKind(input);
+  if ((mk || parseInviteCode(input)) && !RTC_AVAILABLE) return fail(NO_RTC);
   if (mk === "answer") return fail("That's a reply code: it goes in the host's window, not here.");
   if (mk === "offer") {
     const r = await guest.acceptManualInvite(input);
@@ -229,7 +231,7 @@ async function startHosting() {
     return;
   }
   hostPassword = $<HTMLInputElement>("h-pw").value;
-  const p2p = $<HTMLInputElement>("h-p2p").checked;
+  const p2p = RTC_AVAILABLE && $<HTMLInputElement>("h-p2p").checked;
   const invites = (cfg.invites ??= {});
   const inviteCode = p2p ? (invites[name] ??= makeInviteCode()) : undefined;
   const btn = $<HTMLButtonElement>("h-go");
@@ -486,7 +488,13 @@ async function boot() {
 
   $<HTMLInputElement>("h-name").value = cfg.host?.name ?? "";
   $<HTMLInputElement>("h-port").value = cfg.host?.port ? String(cfg.host.port) : "";
-  $<HTMLInputElement>("h-p2p").checked = cfg.host?.p2p !== false;
+  $<HTMLInputElement>("h-p2p").checked = RTC_AVAILABLE && cfg.host?.p2p !== false;
+  if (!RTC_AVAILABLE) {
+    $<HTMLInputElement>("h-p2p").disabled = true;
+    $("h-p2p").parentElement!.title = NO_RTC;
+    $<HTMLButtonElement>("hl-mk").disabled = true;
+    $("hl-mk").title = NO_RTC;
+  }
   $("h-go").onclick = () => void startHosting();
   copyButton($("hl-code-copy"), () => hub.inviteCode);
   $("hl-upnp").onclick = () => void toggleUpnp();

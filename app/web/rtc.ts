@@ -6,6 +6,11 @@ import { Unframer, frame } from "./p2putil.js";
 /** Public STUN servers: they only tell each side its internet address (for hole punching). */
 export const ICE_SERVERS: RTCIceServer[] = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 
+/** Direct connections need WebRTC in this webview (WebView2 has it; WKWebView should on macOS 12+,
+ *  not verified). Without it, invite and manual codes are switched off and addresses still work. */
+export const RTC_AVAILABLE = typeof RTCPeerConnection !== "undefined";
+export const NO_RTC = "Direct connections (invite and manual codes) aren't available on this computer. Join by the host's address instead.";
+
 export function newPeer(): RTCPeerConnection {
   return new RTCPeerConnection({ iceServers: ICE_SERVERS });
 }

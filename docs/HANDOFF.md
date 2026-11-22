@@ -32,7 +32,7 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | UI design | ✅ Draft done → [UI-SPEC.md](UI-SPEC.md) |
 | Phase 0 spikes | 🟨 S5 (paste placement) ✅ and S6 (option A) ✅ verified live. S1/S2/S7/S9/S10/S13 need a **licensed account and/or the addon in a project**; still open |
 | Shared + server | 98 tests pass across shared/core/app; 3 server integration tests are blocked in this sandbox by localhost EACCES. Full lint/typecheck pass. Re-run server integration outside this sandbox. |
-| **Desktop app (D20)** | ✅ **Built and live-verified on Windows** (+ D21 sync-before-preview via F5 and the toolbar button, D22 live box selections, both verified with two copies) (two copies side by side, 2026-11-18): home window, hosting (Rust socket server + `RoomCore` in the home window), joining, presence, **live event sync and drift repair**, room persistence, addon auto-install + restart + auto-rejoin, crash guard (D19), Construct Preview popups, downloads. Release installer: `npm run app:build` (NSIS, **1.5 MB**; app exe 4.7 MB). **Not yet verified:** the **macOS** build (CI job written; WKWebView behaviour unknown), signed-in accounts, two different PCs |
+| **Desktop app (D20)** | ✅ **Built and live-verified on Windows** (+ D21 sync-before-preview via F5 and the toolbar button, D22 live box selections, both verified with two copies) (two copies side by side, 2026-11-18): home window, hosting (Rust socket server + `RoomCore` in the home window), joining, presence, **live event sync and drift repair**, room persistence, addon auto-install + restart + auto-rejoin, crash guard (D19), Construct Preview popups, downloads. Release installer: `npm run app:build` (NSIS, **1.5 MB**; app exe 4.7 MB). **macOS (D68, 0.4.1):** code ready, type-checked for Apple Silicon and Intel; ⬜ CI build and first run on a Mac. **Not yet verified:** signed-in accounts, two different PCs |
 | In-editor core | ✅ Feature-complete for v1. Everything the extension did, minus browser-to-browser codes (D18, superseded) |
 | Addon bridge | Install/restart and SDK access with the object in a project were verified during previous two-copy layout testing. Built-in property sync is verified. Image APIs, macOS and clean-machine bundling remain unverified. |
 | Image locks | ✅ Verified live (S9, owner round 10): every image editor kind locks, instant detection, input held until the lock is confirmed, image round trip on close |
@@ -45,6 +45,8 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
+
+**macOS support (2026-11-22, 0.4.1):** to Construct, the Mac app now looks like Safari, so Construct turns on its Mac and Safari handling. It also keeps its windows at full speed when hidden, uses Cmd for multi-select, keeps the core out of preview popups, asks for local network access properly, and is ad-hoc signed. Built by CI (universal dmg). D68. Not yet run on a Mac.
 
 **Owner round 11 (2026-11-22, 0.4.0): more ways to connect.** Invite codes (direct P2P over the internet, no setup), manual codes, UPnP router opening, rooms on your network. Same machine, two copies: invite code connects in a few seconds; event row 37–41 ms, nudge 15 ms, drag on every mouse move, 2 MB image 1.47 s (address: 1.37 s), project download 1.8 s; works with the Collab window closed. D65–D67.
 
@@ -232,6 +234,7 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D65 | **Supersedes D20's removal of browser-to-browser codes: direct connections are back, in the app.** WebRTC (system webview) in the home window; one ordered data channel per guest carries the unchanged room protocol. **Invite code** ("CC-XXXX-XXXX-XXXX-XXXX", 80 random bits, kept per room name so it survives restarts): host and guest meet through public Nostr relays (6, probed with `tools/relayprobe.mjs`) using ephemeral events (kind 25719, not stored), tagged with a hash of the code and AES-GCM-encrypted with a key from the code (only code holders can read or forge them); guest says hello every 2.5 s, host answers with an offer, guest with an answer, both with every ICE candidate (non-trickle, ≤2.5 s gathering); STUN (Google, Cloudflare) for hole punching, no TURN. **Manual codes** ("CCO1.…"/"CCA1.…", deflated SDP) do the same swap by hand. The editor joins `p2p:<code>`: the app bridges it to the home window (`cc://p2p` out, `p2p_event` in); the channel outlives the editor's connection ("\u0002open"/"\u0002close" start and end its room session). Long messages are split into 16 KB parts; the project file is served by the host's hub (`project_chunk`) as 64 KB binary parts. Room password still applies | Owner: "the dream setup is direct P2P… keeping many options for how to connect" | **Steam invites**: needs a paid Steamworks app ID (using the Spacewar test ID breaks Steam's terms); a signalling server of ours (cost, accounts); TURN relays (no free reliable ones); MQTT brokers/BitTorrent trackers (test-grade, unencrypted) |
 | D66 | **UPnP: "Open my router to the internet"** while hosting (opt-in button): finds the router (igd-next), maps the hosting TCP port to this PC for 2 h, renewed hourly, removed when hosting stops or the app quits; shows the internet address, and warns when the router's own address isn't public (provider NAT: it won't work from outside) | Clean, direct, no third party when the router allows it | NAT-PMP/PCP (fewer routers; maybe later) |
 | D67 | **Rooms on your network**: the host answers "CCDISCOVER1" UDP broadcasts on port 47801 with its room name, port and whether it has a password; the Join tab broadcasts every 5 s while open and lists rooms with a Join button (LAN address preferred over VPN/loopback) | Zero typing on the same network | mDNS (more moving parts) |
+| D68 | **macOS support.** From Construct's own code (r506.4): it decides "Mac" from "Mac OS X" in the user agent (then Cmd replaces Ctrl, incl. add-to-selection), and "Safari" only from "Safari/" in it, which an app's WKWebView leaves out. So the editor and its popups get **Safari's user agent** (this Mac's Safari version, read with `defaults`; else 17.0). Core: `primaryMod()` (Cmd on a Mac) for selection restores; core exits in popups (`window.opener`: on macOS popups share the editor's injected scripts); crash guard also recognises WebKit's `user-script:<n>` frames. App: `webview_setup()` for every window: **background throttling off** (macOS 14+; WebKit throttles or suspends hidden webviews, and the hidden home window runs the room) and per-profile **data store ids** in place of data folders (macOS 14+). `Info.plist` adds `NSLocalNetworkUsageDescription` (macOS 15 local network prompt); bundle ad-hoc signed (`signingIdentity: "-"`) so Gatekeeper offers Open/Open Anyway instead of "damaged". If the webview lacks WebRTC, invite/manual codes switch off with a message (addresses still work). Still macOS 12+ | Owner: "Add macOS support now" | A Mac-only UI; a Chromium-based Mac build (CEF/Electron: heavy, D20); raising the minimum to macOS 14 (keeps 12/13 users; they only lose the no-throttling setting) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -300,7 +303,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 10 (0.3.13): event sheets without the post-apply pause, edits during an apply shared (D62); image locks verified and instant (D63); "Sync entire project" (D64). Verified live 2026-11-21.
 - [x] Owner round 11 (0.4.0): invite codes (D65), manual codes, UPnP (D66), rooms on your network (D67). Verified live on one PC 2026-11-22.
 - [ ] **Two networks:** join by invite code from a different network (e.g. a phone hotspot); note the route shown in the Collab window ("direct over the internet"). Try UPnP on a router that has it.
-- [ ] Owner retest of 0.4.0 (round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] macOS support (0.4.1, D68): code ready; Rust type-checked for aarch64- and x86_64-apple-darwin on Windows. Windows unchanged (two copies: event sync; single and two-row selections kept after a remote insert).
+- [ ] **First Mac run** (CI build: Actions → CI → Run workflow, or push tag v0.4.1): see §7 item 9.
+- [ ] Owner retest of 0.4.1 (round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
 - [ ] Known limits:
   - two people changing the same lines of a script: the receiver keeps theirs, with a message;
@@ -329,7 +334,21 @@ The app is built and verified on one Windows PC with two copies. These need real
 6. **Layouts (addon object in the project)**: S1 (`__constructCollabSDK` appears), move/resize/rotate sync, selection boxes (S13), create/delete (✕ markers), property edits (`discoverIds`: log `propIds`), late join (snapshot toast), drag conflict toast. **Never synthesise mouse events on the layout canvas.**
 7. **Images (S9)**: open a Sprite's animations editor, record the dialog id and caption, fix `SEL.imageEditorDialog` / `SEL.imageEditorCaption`; then lock, kick-out, "Notify me when free", and the image sync round trip.
 8. **Preview sync (D21)** with real accounts and a real network: preview while a teammate is mid-edit; Remote preview and Debug (menu and toolbar; only Preview was tested). **Box selections (D22)** with the addon (hit test) and without (Ctrl/Shift additive boxes aren't detected without it).
-9. **macOS**: build via CI (`.github/workflows/ci.yml` job `app`, universal dmg) or `npm run app:build` on a Mac. Check: editor loads in WKWebView, core injects, IPC works, preview popups open (Tauri's own `window.webkit.messageHandlers` might confuse Construct's runtime the way `chrome.webview` did on Windows), synthetic clipboard paste applies remote events, downloads.
+9. **macOS** (code ready, D68): build via CI (`.github/workflows/ci.yml` job `app`, universal dmg; the job also checks Info.plist, the signature and both architectures) or `npm run app:build` on a Mac. Check, in order:
+   - the app opens (Open Anyway);
+   - the editor loads and Construct doesn't warn about the browser;
+   - the Collab panel appears (core injected, IPC works);
+   - host on one Mac and join from Windows, and the reverse;
+   - remote event rows apply (synthetic clipboard paste);
+   - Cmd-select two rows: a remote insert keeps both selected;
+   - layout moves;
+   - preview (F5) opens and runs, with no Collab panel in it;
+   - the home window hidden while hosting still syncs at full speed (macOS 14+);
+   - invite code (WebRTC in WKWebView) and Rooms on your network (local network prompt);
+   - downloading a project from the host;
+   - the crash guard (`window.__ccGuard` is set in the editor console).
+
+   `tools/cdp.mjs` is Windows-only (WebView2); on a Mac use Safari → Develop menu (debug builds are inspectable).
 10. Theme sampling with a custom Construct theme.
 11. Later: code-sign (Windows) and notarise (macOS); auto-update (Tauri updater); publish (GitHub releases, Addon Exchange, npm); `blob.put` size limits for big images.
 
@@ -418,6 +437,26 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-22 · macOS support (Claude Opus 5.5), v0.4.1
+- **Owner:** "Add MacOS Support now".
+- **Read Construct's own code** (cached editor scripts, r506.4) for how it treats Macs:
+  - the user agent decides Mac (Cmd shortcuts) and Safari;
+  - wrapper detection is by export type, so Tauri's `webkit.messageHandlers` can't confuse previews;
+  - in wry 0.57, popups share the opener's script controller on macOS.
+- **Built (D68):**
+  - Safari user agent;
+  - background throttling off and per-profile data stores (`webview_setup`);
+  - Cmd for selection restores (`primaryMod`);
+  - core skips popups; crash guard WebKit fallback;
+  - `app/src-tauri/Info.plist` (local network text); ad-hoc signing;
+  - no-WebRTC fallback in the home window;
+  - CI checks the Mac bundle.
+- **Verified:**
+  - `cargo check` for aarch64- and x86_64-apple-darwin on this PC (a dummy C compiler stands in for the Mac one: check only, nothing linked);
+  - Windows unchanged in two copies: event sync; single and two-row selections kept after a remote insert;
+  - 151 tests, lint, typecheck.
+- **Not verified:** anything on a real Mac (needs the CI build). §7 item 9 lists what to check.
 
 ### 2026-11-22 · Owner round 11 (Claude Opus 5.5), v0.4.0: more ways to connect
 - **Owner:** better connections, ideally direct P2P; keep the current methods and add more; Steam invites only if needed.

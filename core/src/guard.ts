@@ -11,7 +11,10 @@
 function ownScriptPrefix(): string | null {
   const stack = new Error().stack ?? "";
   const m = /(cc:\/\/construct-collab\/|blob:https:\/\/[^\s)]+)/.exec(stack);
-  return m ? m[1] : null;
+  if (m) return m[1];
+  // WebKit (macOS) may name an injected script "user-script:<n>" instead of its sourceURL (assumed)
+  const u = /user-script:\d+:/.exec(stack);
+  return u ? u[0] : null;
 }
 
 export function installGuard(prefix = ownScriptPrefix()): void {

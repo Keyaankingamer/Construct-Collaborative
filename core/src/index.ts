@@ -61,6 +61,8 @@ async function main() {
   if (window.__constructCollab) return;
   // Only the editor itself (not sign-in pages, previews or other construct.net pages).
   if (location.hostname !== "editor.construct.net") return;
+  // Not a popup either (on macOS, windows the editor opens share its injected scripts).
+  if (window.opener) return;
   if (!(await waitForEditor())) return console.warn("[CC] Construct editor UI not found; Construct Collab disabled.");
 
   const failed = Object.entries(PROBES).flatMap(([f, ps]) => ps.filter((p) => !p.check()).map((p) => `${f}: ${p.name}`));

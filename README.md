@@ -8,9 +8,11 @@ Live collaboration for the **Construct 3** editor, in the spirit of Roblox Studi
 
 It's **one small desktop app** for Windows and macOS (Tauri, ~10 MB). The app opens Construct in its own window with collaboration built in, hosts or joins rooms with one click, and installs its Construct addon for you. Users: see the [user guide](docs/USER-GUIDE.md).
 
-> Status: **v0.4.0, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), tilemap painting, addon install, preview and the crash guard. Image sync and the macOS build are written but not yet tested on a real setup.
+> Status: **v0.4.1, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), tilemap painting, addon install, preview and the crash guard. Image sync is written but not yet tested on a real setup. macOS support is ready (v0.4.1) but hasn't been run on a Mac yet.
 
 ## Quick start (developers)
+
+**0.4.1:** macOS support. The Mac app (universal, macOS 12+) looks like Safari to Construct, uses Cmd where Windows uses Ctrl, and keeps the room running at full speed while its window is hidden (macOS 14+).
 
 **0.4.0:** join with an **invite code** (direct P2P over the internet, no setup), manual codes when that fails, **UPnP** router opening for the host, and **Rooms on your network** in the Join tab.
 

@@ -12,7 +12,9 @@ Work on one Construct 3 project with up to 5 people at once, Roblox Team Create 
 
 ## 1. Install
 - **Windows:** run `Construct Collab_<version>_x64-setup.exe`. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info → Run anyway**.
-- **macOS:** open the `.dmg` and drag Construct Collab into Applications. The first time, right-click the app → **Open** (it isn't notarised yet).
+- **macOS (12 or later, Apple Silicon or Intel):** open the `.dmg` and drag Construct Collab into Applications.
+  - It isn't notarised yet, so the first time: on macOS 14 and earlier, right-click the app → **Open**. On macOS 15 and later, open it once, then go to System Settings → Privacy & Security and click **Open Anyway**.
+  - When asked, allow **incoming connections** (needed to host) and **local network** access (needed to join by address on your network and to see Rooms on your network).
 
 Open the app. The **Construct Collab** window asks for your name and colour (what teammates see, separate from your Construct account).
 
@@ -44,6 +46,11 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
+
+**0.4.1:** the macOS app.
+- Everything works as on Windows, with Cmd where Windows uses Ctrl.
+- Macs and Windows PCs can share a room.
+- If you host on macOS 12 or 13, keep the Collab window open while you work; it can sit behind other windows. macOS 14 and later keep the room at full speed even when that window is closed.
 
 **0.4.0:** more ways to connect.
 - **Invite code (easiest):** when you host, the Collab window shows a code like CC-7KQ3-M9XD-2F8H-VB4N. Teammates paste it into Join a room and press Join. It works over the internet with no VPN or router setup. Your apps find each other through public relays (the messages are encrypted with the code), then connect directly.
