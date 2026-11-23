@@ -83,7 +83,7 @@ export class StructureWatch {
       this.candidate = null;
     };
     client.on("status", (s) => {
-      if (s === "live") this.base = snapshotProject();
+      if (s === "live") this.base = this.filtered(); // the same filter as every scan (unfiltered, object types looked deleted)
     });
     client.on("op", (op, sid) => {
       if (op.k !== "struct.notice" || sid === client.sessionId) return;

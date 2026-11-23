@@ -46,6 +46,29 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Sync audit (2026-11-23, after 0.4.5).** Owner: "do a final check to see everything that isn't synced". Checked every part of a project against the code, with live probes where unsure.
+
+Not synced yet:
+1. **Custom eases** (Timelines → Eases): adding one is sent as a timeline and lost on the other side; ease curves don't sync (live probe).
+2. **3D model files**: the 3D models folder isn't in the live file list (`FOLDER_KIND`); they only come with a project update.
+3. **Folders of file kinds** (Scripts, Sounds, Music, Videos, Fonts, Icons, Files, 3D models): D80 covers the six item kinds only.
+4. **A project file's own settings** when selected (e.g. a script's Purpose): nothing sends them (props replay sends object types and project / layout / layer settings only).
+5. **Files over 25 MB**: only with a project update (`MAX_LIVE_FILE`).
+6. **Animation folders** in the Animations editor: not part of the image data.
+7. **Plugin properties of objects not on the open layout** (Array, Dictionary, Audio…), and any plugin property edited while no layout tab is active: the SDK route only reads the open layout's instances (code; the live probe was cut short).
+8. **Instance UIDs can differ between copies** for objects made live. Timeline tracks refer to instances by UID (`source: {type, uid}`), as do "Pick by UID" events and scripts. Construct's instance loader can set a UID (`aZs`: `t.uid`), so creates could keep the sender's.
+9. **Third-party addons** aren't distributed: each person installs them.
+
+On purpose (per person): view, grid and snap, Editor sections, bookmarks and breakpoints, collapsed groups, the timeline playhead and zoom, open tabs, selections, undo history (guard only, D79), Construct settings.
+
+Caveats:
+- **Construct in another language:** menu labels ("Copy", "Rename"…), folder names ("Sounds"…) and section names ("Inherited from …") are matched in English, so a non-English editor breaks many replays.
+- Internals-based parts (D76, D77) switch off after a Construct update that changes their format strings.
+- Same-character script conflicts keep the receiver's version.
+- Flowchart edits wait until the tab is closed.
+
+Fixed during the audit: reconnecting took the structure baseline unfiltered, so object types looked deleted ("Alice deleted object type ConstructCollab"); it now uses the same filter as every scan.
+
 **Owner round 15 (2026-11-23, 0.4.5): Project Bar folders sync.** Folders added, renamed and deleted, and items moved between folders, for layouts, event sheets, timelines, flowcharts, object types and families (D80). A new item made inside a folder lands in the same folder for everyone. Verified with two copies, both directions: folder add, drag into a folder, folder rename (contents follow), a layout added inside a folder by the guest, drag back to the root, a Timelines subfolder, folder delete.
 
 **Owner round 14 (2026-11-23, 0.4.4): everything that wasn't synced, synced.** Owner: "everything that's not synced we can sync!" Verified with two copies, both directions:
@@ -490,6 +513,18 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-23 · Sync audit (Claude Opus 5.5), after 0.4.5
+- **Owner:** "do a final check to see everything that isn't synced".
+- **Live probes:**
+  - adding a custom ease (sent as a timeline, lost on Bob);
+  - the context menus of Eases, 3D models, Scripts, Sounds and Files;
+  - a script's properties (Purpose);
+  - the room log, which explained the recurring "deleted object type" notice (reconnect baseline; fixed in `structure.ts`).
+- **Code reading:** project file kinds; timeline tracks' instance references (UID); the instance loader setting UIDs; the plugin-property route (layout only); the image data (no animation folders).
+- **Result:** the list in the status board ("Sync audit").
+- **Tests:** 156 tests, lint, typecheck.
+- **Not rebuilt:** the fix goes into the next installer.
 
 ### 2026-11-23 · Owner round 15 (Claude Opus 5.5), v0.4.5: folders
 - **Owner:** "Sync folders too".
