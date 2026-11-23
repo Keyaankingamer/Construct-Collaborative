@@ -11,20 +11,40 @@
 import { SEL } from "../selectors.js";
 import { hideUi, sleep, synthClick, synthCopy, synthPaste } from "../dom.js";
 
-export type ItemKind = "layout" | "eventSheet" | "timeline" | "flowchart";
-export const ITEM_KINDS: ItemKind[] = ["layout", "eventSheet", "timeline", "flowchart"];
-/** Kinds whose Project Bar folders sync (D80): the items above plus object types and families. */
-export type FolderKind = ItemKind | "objectType" | "family";
-export const FOLDER_KINDS: FolderKind[] = [...ITEM_KINDS, "objectType", "family"];
+/** 3D models too (sync audit): the SDK can't read or add them, but the Project Bar copies and pastes
+ *  them whole (clipboard type "models3d", verified r506.4). */
+export type ItemKind = "layout" | "eventSheet" | "timeline" | "flowchart" | "model3d";
+export const ITEM_KINDS: ItemKind[] = ["layout", "eventSheet", "timeline", "flowchart", "model3d"];
+/** Project file kinds, in the order their root folders appear (Scripts, Sounds, Music, Videos, Fonts,
+ *  Icons & screenshots, Files: verified r506.4), plus 3D models (its own folder class). Found by order
+ *  and class, never by the (translated) folder name. */
+export const FILE_ORDER = ["script", "sound", "music", "video", "font", "icon", "general"] as const;
+export type FileRootKind = (typeof FILE_ORDER)[number];
+/** Kinds whose Project Bar folders sync (D80, sync audit): items, object types, families, files. */
+export type FolderKind = ItemKind | "objectType" | "family" | FileRootKind;
+export const FOLDER_KINDS: FolderKind[] = [...ITEM_KINDS, "objectType", "family", ...FILE_ORDER];
 
 const nameOf = (it: Element) => it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim() ?? "";
 const isRoot = (it: Element) => !!it.parentElement?.parentElement?.matches(SEL.tree);
 const iconPos = (it: Element) => (it.querySelector(`:scope > ${SEL.treeItemWrap} > ui-icon`) as HTMLElement | null)?.style.backgroundPosition ?? "";
 
-/** The root folder of a kind ("Layouts", …), found by its class, not its (translated) name. */
+/** The root folders, in Project Bar order. */
+function roots(): Element[] {
+  return [...document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}`)].filter(isRoot);
+}
+
+/** The root folder of a kind ("Layouts", …), found by its class (or, for file kinds, its place
+ *  among the file folders), not its (translated) name. */
 export function rootFolder(kind: FolderKind): Element | null {
-  for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}.${kind}`)) if (isRoot(it)) return it;
-  return null;
+  const i = (FILE_ORDER as readonly string[]).indexOf(kind);
+  if (i >= 0) return roots().filter((r) => r.classList.contains(SEL.treeFileGroupClass))[i] ?? null;
+  return roots().find((r) => r.classList.contains(kind)) ?? null;
+}
+
+/** Everything under a kind's root folder (items and subfolders, at any depth). */
+function under(kind: FolderKind): Element[] {
+  const c = rootFolder(kind)?.nextElementSibling;
+  return c?.matches(SEL.treeChildren) ? [...c.querySelectorAll(SEL.treeItem)] : [];
 }
 
 /** A folder (root, subfolder, or the Timelines bar's "Eases"). One with contents has the folder
@@ -46,7 +66,7 @@ export function folderPathOf(it: Element): string {
 
 /** The item of this kind with this name (anywhere under its root folder; not a folder). */
 export function findItem(kind: FolderKind, name: string): Element | null {
-  for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}.${kind}`)) {
+  for (const it of under(kind)) {
     if (isFolder(it)) continue;
     if (nameOf(it) === name) return it;
   }
@@ -56,8 +76,8 @@ export function findItem(kind: FolderKind, name: string): Element | null {
 /** The folder at this path ("" = the kind's root folder). */
 export function findFolder(kind: FolderKind, path: string): Element | null {
   if (!path) return rootFolder(kind);
-  for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}.${kind}`)) {
-    if (isRoot(it) || !isFolder(it)) continue;
+  for (const it of under(kind)) {
+    if (!isFolder(it)) continue;
     const p = folderPathOf(it);
     if ((p ? `${p}/` : "") + nameOf(it) === path) return it;
   }
@@ -67,8 +87,7 @@ export function findFolder(kind: FolderKind, path: string): Element | null {
 /** A kind's folders (paths) and where each item is (name → folder path). */
 export function folderSnapshot(kind: FolderKind): { folders: Set<string>; placement: Map<string, string> } {
   const folders = new Set<string>(), placement = new Map<string, string>();
-  for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}.${kind}`)) {
-    if (isRoot(it)) continue;
+  for (const it of under(kind)) {
     const p = folderPathOf(it), n = nameOf(it);
     if (!n) continue;
     if (isFolder(it)) folders.add((p ? `${p}/` : "") + n);
@@ -84,7 +103,26 @@ function nameEl(it: Element): Element | null {
 /** Right-click a Project Bar item and click a menu entry (Construct ignores clicks on entries that
  *  just appeared, so it waits a moment first). The Project Bar is not the layout view: synthetic
  *  input is safe here. */
-async function menu(it: Element, label: string): Promise<boolean> {
+/** A menu label in the editor's language: Construct's own string for it (English if unknown). */
+const LABEL_KEYS: Record<string, string> = {
+  Copy: "common.copy",
+  Paste: "common.paste",
+  Rename: "common.rename",
+  Delete: "common.delete",
+  "Add subfolder": "ui.bars.project.menu.layoutFolderItem.add-subfolder",
+};
+function localLabel(label: string): string {
+  try {
+    const t = (globalThis as unknown as { lang?: (k: string) => string }).lang?.(LABEL_KEYS[label] ?? "");
+    if (t && !t.startsWith("[")) return t;
+  } catch {
+    /* no language table */
+  }
+  return label;
+}
+
+async function menu(it: Element, english: string): Promise<boolean> {
+  const label = localLabel(english);
   const el = nameEl(it);
   if (!el) return false;
   el.scrollIntoView({ block: "nearest" });
@@ -159,10 +197,11 @@ export async function copyItem(kind: ItemKind, name: string): Promise<string | n
 
 /** Paste clipboard JSON into the kind's root folder. Resolves with the new item's name (Construct
  *  may have renamed it), or null. */
-export async function pasteItem(kind: ItemKind, text: string, before: Set<string>): Promise<string | null> {
+export async function pasteItem(kind: ItemKind, text: string, before: Set<string>, into = ""): Promise<string | null> {
   return quietly(async () => {
     for (let tries = 0; tries < 3; tries++) {
-      const folder = rootFolder(kind);
+      // straight into the sender's folder (a custom ease only pastes into Eases)
+      const folder = (into && findFolder(kind, into)) || rootFolder(kind);
       if (!folder) return null;
       // a paste event on the selected folder first, then the menu's Paste (as for copying)
       select(folder);
@@ -239,7 +278,7 @@ export async function deleteItem(kind: ItemKind, name: string): Promise<boolean>
 /** Names of all items of a kind (not folders). */
 export function itemNames(kind: FolderKind): string[] {
   const out: string[] = [];
-  for (const it of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}.${kind}`)) {
+  for (const it of under(kind)) {
     if (isFolder(it)) continue;
     const n = nameOf(it);
     if (n) out.push(n);

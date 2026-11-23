@@ -9,7 +9,7 @@ import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
 import { h, isVisible, nextFrame, quiet, Smoother, throttle, uuid } from "../dom.js";
 import { findLayoutPane, getActiveDoc, getObjectTypeNames } from "../editor.js";
-import { activeLayoutView, layerZOrder, layoutHasSelection, selectedInstances, setLayerZOrder, type SdkLayoutView } from "../editorInternals.js";
+import { activeLayoutView, layerZOrder, layoutHasSelection, selectedInstances, setInstanceUid, setLayerZOrder, type SdkLayoutView } from "../editorInternals.js";
 import type { UI } from "../ui/ui.js";
 import { cursorEl } from "./eventsheet.js";
 import { getSdk, typeReady, type SdkBridge, type SdkLayer, type SdkLayout, type SdkWorldInstance } from "../sdk.js";
@@ -481,8 +481,19 @@ export class LayoutSync {
     if (this.suspended) return;
     const sdk = getSdk();
     const doc = getActiveDoc();
-    if (!sdk || !this.client.live || !doc || doc.kind !== "layout" || !health.enabled("layout")) return;
+    if (!sdk || !this.client.live || !doc || !health.enabled("layout")) return;
     const now = performance.now();
+    // Another tab in front (an event sheet, a script…) while the Properties bar still shows an
+    // instance: its plugin properties are still shared (sync audit: only the layout tick sent them).
+    if (doc.kind !== "layout") {
+      if (now - this.lastPoll < 400) return;
+      this.lastPoll = now;
+      const barUid = this.selectedUid(true);
+      const bi = barUid !== null ? (sdk.project.GetInstanceByUID(barUid) as SdkWorldInstance | null) : null;
+      const lay = bi?.GetLayout?.()?.GetName?.();
+      if (bi && lay) this.syncSelectedProps(lay, [bi]);
+      return;
+    }
     // D60 hot path: while the user presses on the layout or holds a key, the selected instances
     // are read every frame and their changes sent at once (a full scan reads every instance).
     if (this.pointerDown || now < this.hotUntil) this.fastScan(sdk, doc.name);
@@ -876,6 +887,9 @@ export class LayoutSync {
     // Map it to the sender's gid FIRST: if anything below throws, an unmapped instance is reported
     // back as a new local object and the copies re-create it at each other forever (live test with
     // Tilemaps: 4 → 13 instances in seconds).
+    // The same UID as on the sender's copy when it's free here (gid = "<creator>:<uid>", sync audit).
+    const senderUid = Number(op.gid.slice(op.gid.lastIndexOf(":") + 1));
+    if (Number.isInteger(senderUid)) setInstanceUid(inst, senderUid);
     this.tracker.adopt(op.gid, { uid: inst.GetUID(), layout: op.layout, layer: layer.GetName(), objectType: op.objectType, t: readT(inst) });
     try {
       writeT(inst, op.t);

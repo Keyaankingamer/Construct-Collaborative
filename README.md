@@ -8,9 +8,20 @@ Live collaboration for the **Construct 3** editor, in the spirit of Roblox Studi
 
 It's **one small desktop app** for Windows and macOS (Tauri, ~10 MB). The app opens Construct in its own window with collaboration built in, hosts or joins rooms with one click, and installs its Construct addon for you. Users: see the [user guide](docs/USER-GUIDE.md).
 
-> Status: **v0.4.5, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), tilemap painting, addon install, preview and the crash guard. Image sync is written but not yet tested on a real setup. macOS support is ready (v0.4.1) but hasn't been run on a Mac yet.
+> Status: **v0.4.6, in owner testing.** Verified in the Windows app with two copies side by side: hosting, joining, project sharing, presence, live event sync, drift repair, layout moves, selections, layer moves and deletes, object settings (instance variables, behaviors, effects, properties), tilemap painting, addon install, preview and the crash guard. Image sync is written but not yet tested on a real setup. macOS support is ready (v0.4.1) but hasn't been run on a Mac yet.
 
 ## Quick start (developers)
+
+**0.4.6:** the gaps from the sync audit, fixed:
+- custom eases and 3D models;
+- folders in Scripts, Sounds and the other file folders;
+- a file's own settings, and files up to 200 MB;
+- the settings of objects like Array and Dictionary;
+- the same object UIDs on every copy;
+- third-party addons bundled with the host's project (paid plans);
+- Project Bar menus in any editor language.
+
+Animation folders inside a sprite still don't sync.
 
 **0.4.5:** Project Bar folders sync: adding, renaming and deleting folders, and moving things between them.
 

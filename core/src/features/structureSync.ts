@@ -10,10 +10,12 @@ import { drivingEditor, every, isShown, log, quiet, sleep } from "../dom.js";
 import { getSdk } from "../sdk.js";
 import { projectKey } from "../editor.js";
 import { ReplayQueue } from "./replayQueue.js";
-import { FOLDER_KINDS, ITEM_KINDS, addFolder, copyItem, deleteFolder, deleteItem, findItem, folderSnapshot, itemNames, moveItem, pasteItem, renameFolder, renameItem, type FolderKind, type ItemKind } from "./projectItems.js";
+import { FOLDER_KINDS, ITEM_KINDS, addFolder, copyItem, deleteFolder, deleteItem, findItem, folderPathOf, folderSnapshot, itemNames, moveItem, pasteItem, renameFolder, renameItem, type FolderKind, type ItemKind } from "./projectItems.js";
 import { contentOf, load, models, save, VIEW_KEYS, type ContentKind } from "./itemModels.js";
 
-const CONTENT_KINDS: ContentKind[] = ["timeline", "flowchart"];
+const CONTENT_KINDS: ContentKind[] = ["timeline", "flowchart", "ease"];
+/** The Project Bar kind an item of contents is listed under (custom eases are under Timelines). */
+const barKind = (k: ContentKind): ItemKind => (k === "ease" ? "timeline" : k);
 const key = (kind: string, name: string) => `${kind}\u0000${name}`;
 
 export class StructureSync {
@@ -82,7 +84,8 @@ export class StructureSync {
           continue;
         }
         log("item.add", kind, x.name, data.length);
-        this.client.submit({ k: "item.add", kind, name: x.name, data });
+        const at = findItem(kind, x.name);
+        this.client.submit({ k: "item.add", kind, name: x.name, data, folder: at ? folderPathOf(at) : "" });
         this.noteContent(kind, x.name);
       }
     }
@@ -249,14 +252,14 @@ export class StructureSync {
       if (r !== "missing") return r;
       // The item itself hasn't arrived yet (its add, or a new object type, is still on its way):
       // set the move aside until the item exists (up to 20 s) rather than holding up the queue.
-      if (tries === 0) this.waitingMoves.push({ op, who, until: performance.now() + 20_000 });
+      if (tries === 0) this.waitingMoves.push({ op, who, until: performance.now() + 60_000 });
       return true;
     }
     const kind = op.kind as ItemKind;
     if (op.k === "item.add") {
       if (findItem(kind, op.name)) return true; // already here (e.g. both made it)
       const before = new Set(itemNames(kind));
-      const made = await pasteItem(kind, op.data, before);
+      const made = await pasteItem(kind, op.data, before, op.folder ?? "");
       if (!made) return false;
       if (made !== op.name && !(await renameItem(kind, made, op.name))) return false;
       this.noteContent(kind, op.name);
@@ -285,7 +288,12 @@ export class StructureSync {
 
   private async applyContent(op: Extract<ItemOp, { k: "item.content" }>): Promise<boolean | "wait"> {
     const m = models(op.kind).find((x) => x.name === op.name);
-    if (!m) return findItem(op.kind, op.name) ? false : "wait"; // its add may still be on its way
+    if (!m) {
+      if (findItem(barKind(op.kind), op.name)) return false;
+      // its add may still be on its way: set aside (not "wait": that would hold up that very add)
+      this.waitingContent.push({ op, until: performance.now() + 30_000 });
+      return true;
+    }
     const cur = save(m.model, op.kind) ?? {};
     const next: Record<string, unknown> = { ...(op.json as Record<string, unknown>) };
     for (const k of VIEW_KEYS[op.kind]) if (k in cur) next[k] = cur[k]; // keep this person's view
@@ -298,8 +306,15 @@ export class StructureSync {
   /** Moves whose item hadn't arrived: back in the queue once it has. */
   private waitingMoves: { op: Extract<ItemOp, { k: "item.move" }>; who: string; until: number }[] = [];
 
+  /** Contents whose item hadn't arrived. */
+  private waitingContent: { op: Extract<ItemOp, { k: "item.content" }>; until: number }[] = [];
+
   private applyParked() {
     const now = performance.now();
+    this.waitingContent = this.waitingContent.filter((w) => {
+      if (models(w.op.kind).some((x) => x.name === w.op.name)) { this.queue.push({ op: w.op, who: "" }); return false; }
+      return now < w.until;
+    });
     this.waitingMoves = this.waitingMoves.filter((w) => {
       if (findItem(w.op.kind, w.op.name)) { this.queue.push({ op: w.op, who: w.who, tries: 1 }); return false; }
       return now < w.until;
@@ -321,6 +336,7 @@ export class StructureSync {
   reset() {
     this.queue.clear();
     this.waitingMoves = [];
+    this.waitingContent = [];
     this.parked.clear();
     this.contents.clear();
     this.candidates.clear();

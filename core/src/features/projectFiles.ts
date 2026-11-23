@@ -10,44 +10,36 @@
 // checked every 600 ms while open, and merged line by line on the receiving side (textMerge.ts), so
 // two people editing different parts of a script both keep theirs. An incoming change waits while
 // the receiver is typing in that script, and their cursor is put back afterwards.
-import type { FileKind, FileOp } from "@cc/shared";
+import { b64ToBytes, bytesToB64, type FileKind, type FileOp } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import type { UI } from "../ui/ui.js";
 import type { LayoutSync } from "./layout.js";
 import { SEL } from "../selectors.js";
 import { getSdk } from "../sdk.js";
 import { every, h, log, quiet, sleep } from "../dom.js";
+import { FILE_ORDER, isFolder, rootFolder } from "./projectItems.js";
 import { menuAction } from "./experimental/dialogTools.js";
 import { projectKey } from "../editor.js";
 import { merge3 } from "./textMerge.js";
 
-/** Project Bar folder label → AddOrReplaceProjectFile kind (verified r506.4). */
-const FOLDER_KIND: Record<string, FileKind> = {
-  Sounds: "sound",
-  Music: "music",
-  Videos: "video",
-  Fonts: "font",
-  "Icons & screenshots": "icon",
-  Files: "general",
-  Scripts: "script",
-};
-/** Bigger files go with the project (Get update) rather than live. */
-export const MAX_LIVE_FILE = 25 * 1024 * 1024;
+/** Bigger files go with the project (Get update) rather than live (sync audit: was 25 MB; the room
+ *  connection takes 512 MB messages since D74 and keeps 768 MB of blobs). */
+export const MAX_LIVE_FILE = 200 * 1024 * 1024;
 /** Known files re-checked for changes per poll (2.5 s), round-robin. */
 const CHECK_PER_POLL = 40;
 
 interface Known { kind: FileKind; path: string; size: number; hash?: string; /** scripts: the text last shared (merge base) */ text?: string }
 
-/** Files shown in the Project Bar's file folders (not Scripts), with their kind. */
+/** Files in the Project Bar's file folders (subfolders included), with their kind. The folders are
+ *  found by their order and class, not their (translated) names (sync audit). */
 export function listProjectFiles(): { name: string; kind: FileKind; item: Element }[] {
   const out: { name: string; kind: FileKind; item: Element }[] = [];
-  for (const folder of document.querySelectorAll(`${SEL.projectBar} ${SEL.treeItem}.${SEL.treeFileGroupClass}`)) {
-    const label = folder.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim() ?? "";
-    const kind = FOLDER_KIND[label];
-    const children = folder.nextElementSibling;
-    if (!kind || !children?.matches(SEL.treeChildren)) continue;
+  for (const kind of FILE_ORDER as readonly FileKind[]) {
+    const root = rootFolder(kind);
+    const children = root?.nextElementSibling;
+    if (!children?.matches(SEL.treeChildren)) continue;
     for (const item of children.querySelectorAll(SEL.treeItem)) {
-      if (item.classList.contains(SEL.treeParentClass)) continue; // a subfolder
+      if (isFolder(item)) continue; // a subfolder (its files are listed too)
       const name = item.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim();
       if (name) out.push({ name, kind, item });
     }
@@ -77,11 +69,9 @@ async function sha256(blob: Blob): Promise<string> {
 }
 
 async function toBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+  return bytesToB64(new Uint8Array(await blob.arrayBuffer()));
 }
+
 
 export class ProjectFileSync {
   private known = new Map<string, Known>();
@@ -242,7 +232,7 @@ export class ProjectFileSync {
       if (op.k === "file.put") {
         const got = await this.client.getBlob(op.hash);
         if (!got) return this.ui.toast(`${who} added "${op.name}", but the file couldn't be fetched. It comes with the next project update.`, "#FFC53D", 7000);
-        const bytes = Uint8Array.from(atob(got.data), (c) => c.charCodeAt(0));
+        const bytes = b64ToBytes(got.data);
         const blob = new Blob([bytes], { type: op.mime || got.mime });
         if (op.kind === "script") return await this.applyScript(op, blob, who);
         sdk.project.AddOrReplaceProjectFile(blob, op.path, op.kind);

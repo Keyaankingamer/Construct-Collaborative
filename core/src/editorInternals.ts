@@ -224,3 +224,93 @@ export function pluginIdOf(type: SdkObjectType): string | null {
     return null;
   }
 }
+
+/** Give an instance a particular UID, so an object made from a collaborator's change has the same
+ *  UID on every copy (sync audit: timeline tracks, "Pick by UID" and scripts refer to UIDs). Uses
+ *  Construct's own UID setter, which keeps the project's UID registry right; it's found through the
+ *  instance loader's code (`hasOwnProperty("uid")&&this.<setter>(…)`), not by its minified name.
+ *  Only a free UID is taken. True if the instance now has it. */
+export function setInstanceUid(inst: SdkWorldInstance, uid: number): boolean {
+  try {
+    if (!Number.isInteger(uid) || uid < 0 || inst.GetUID() === uid || getSdk()?.project.GetInstanceByUID(uid)) return inst.GetUID() === uid;
+    const internal = W().SDK?.IObjectInstance?.mji?.(inst) as Record<string, unknown> | undefined;
+    if (!internal) return false;
+    let setter: string | null = null;
+    for (let p = Object.getPrototypeOf(internal); p && p !== Object.prototype && !setter; p = Object.getPrototypeOf(p)) {
+      for (const k of Object.getOwnPropertyNames(p)) {
+        if (k === "constructor") continue;
+        let src = "";
+        try { src = String((p as Record<string, unknown>)[k]); } catch { continue; }
+        const m = /hasOwnProperty\("uid"\)&&this\.([\w$]+)\(/.exec(src);
+        if (m) { setter = m[1]; break; }
+      }
+    }
+    if (!setter || typeof internal[setter] !== "function") return false;
+    (internal[setter] as (u: number) => void).call(internal, uid);
+    return inst.GetUID() === uid;
+  } catch {
+    return false;
+  }
+}
+
+type SdkObjectInstanceLike = { GetUID(): number; GetObjectType(): { GetName(): string } };
+
+/** The instance of an object type that has no layout instances (Array, Dictionary, JSON…: one
+ *  instance holding its settings; also single-global plugins), or null. Read from the internal
+ *  type's instance set, wrapped as Construct's SDK does (sync audit). */
+export function typeInstance(ot: SdkObjectType): SdkObjectInstanceLike | null {
+  try {
+    const internal = W().SDK?.IObjectType?.mji?.(ot) as Record<string, unknown> | undefined;
+    const Wrap = (globalThis as unknown as { SDK?: { IObjectInstance?: new (i: unknown) => SdkObjectInstanceLike } }).SDK?.IObjectInstance;
+    if (!internal || !Wrap) return null;
+    for (const v of Object.values(internal)) {
+      if (!(v instanceof Set) || !v.size) continue;
+      try {
+        const w = new Wrap([...v][0]);
+        if (w.GetObjectType().GetName() === ot.GetName()) return w;
+      } catch {
+        /* not instances */
+      }
+    }
+  } catch {
+    /* internals changed */
+  }
+  return null;
+}
+
+/** Give such a type its instance if it has none (a type created through the SDK has none: the
+ *  editor's Insert dialog makes it), with the sender's UID when given. Uses the internal type's own
+ *  creator for objects like Array, found by its check ("wrong plugin type", an ordinary error when
+ *  the plugin is another kind), never by minified name. NOT the single-global creator: its check is
+ *  an assertion, and Construct shows its crash dialog for any failed assertion, even a caught one
+ *  (live test: "expected single global plugin type"). */
+export function ensureTypeInstance(ot: SdkObjectType, uid?: number): SdkObjectInstanceLike | null {
+  const have = typeInstance(ot);
+  if (have) return have;
+  try {
+    const internal = W().SDK?.IObjectType?.mji?.(ot) as Record<string, unknown> | undefined;
+    if (!internal) return null;
+    const creators: string[] = [];
+    for (let p = Object.getPrototypeOf(internal); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const k of Object.getOwnPropertyNames(p)) {
+        if (k === "constructor") continue;
+        let src = "";
+        try { src = String((p as Record<string, unknown>)[k]); } catch { continue; }
+        if (src.includes('"wrong plugin type"') && src.includes('"objectinstanceadd"')) creators.push(k);
+      }
+    }
+    for (const c of creators) {
+      try {
+        (internal[c] as () => unknown).call(internal);
+        break;
+      } catch {
+        /* not this plugin type */
+      }
+    }
+    const made = typeInstance(ot);
+    if (made && uid !== undefined) setInstanceUid(made as unknown as SdkWorldInstance, uid);
+    return made;
+  } catch {
+    return null;
+  }
+}

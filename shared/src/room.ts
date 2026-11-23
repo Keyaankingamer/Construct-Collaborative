@@ -104,7 +104,7 @@ export class RoomCore {
       requireSameEdition: opts.requireSameEdition ?? true,
       requireSameVersion: opts.requireSameVersion ?? true,
       logLimit: opts.logLimit ?? 5000,
-      blobLimitBytes: opts.blobLimitBytes ?? 256 * 1024 * 1024,
+      blobLimitBytes: opts.blobLimitBytes ?? 768 * 1024 * 1024, // 200 MB files live (sync audit)
     };
     this.id = opts.id ?? randomId();
   }

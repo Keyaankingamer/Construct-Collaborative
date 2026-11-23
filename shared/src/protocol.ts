@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.4.5";
+export const CORE_VERSION = "0.4.6";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -163,7 +163,7 @@ export type ImageOp = { k: "img.replace"; objectType: string; animations: AnimDa
 
 /** Object types and families live (owner round 8, D56). */
 export type TypeOp =
-  | { k: "type.create"; name: string; pluginId: string }
+  | { k: "type.create"; name: string; pluginId: string; /** objects with no layout instances (Array, Dictionary…; single-global plugins): their one instance's UID (sync audit) */ instanceUid?: number }
   | { k: "type.delete"; name: string }
   | { k: "type.rename"; from: string; to: string }
   | { k: "type.family"; name: string; members: string[] };
@@ -176,21 +176,23 @@ export type NoticeOp = { k: "struct.notice"; what: string };
  *  `data` is the item as Construct's own Project Bar Copy writes it (clipboard JSON); `json` a
  *  timeline's or flowchart's contents as saved in the project, without one person's view fields. */
 export type ItemOp =
-  | { k: "item.add"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; name: string; data: string }
-  | { k: "item.rename"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; from: string; to: string }
-  | { k: "item.delete"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; name: string }
-  | { k: "item.content"; kind: "timeline" | "flowchart"; name: string; json: unknown }
+  | { k: "item.add"; kind: "layout" | "eventSheet" | "timeline" | "flowchart" | "model3d"; name: string; data: string; /** the sender's folder for it ("" or absent = the root) */ folder?: string }
+  | { k: "item.rename"; kind: "layout" | "eventSheet" | "timeline" | "flowchart" | "model3d"; from: string; to: string }
+  | { k: "item.delete"; kind: "layout" | "eventSheet" | "timeline" | "flowchart" | "model3d"; name: string }
+  | { k: "item.content"; kind: "timeline" | "flowchart" | "ease"; name: string; json: unknown }
   /** Project Bar folders (D80); paths below the kind's root folder, "/"-separated ("" = the root). */
   | { k: "item.folderAdd"; kind: FolderKind; path: string }
   | { k: "item.folderRename"; kind: FolderKind; from: string; to: string }
   | { k: "item.folderDelete"; kind: FolderKind; path: string }
   | { k: "item.move"; kind: FolderKind; name: string; folder: string };
-export type FolderKind = "layout" | "eventSheet" | "timeline" | "flowchart" | "objectType" | "family";
+export type FolderKind = "layout" | "eventSheet" | "timeline" | "flowchart" | "objectType" | "family" | "script" | "sound" | "music" | "video" | "font" | "icon" | "general" | "model3d";
 
 /** A properties-bar edit replayed on everyone's editor (D30): row = section title + label + nth
  *  occurrence; target = an instance (layout + gid) or, with gid null, the object type itself. */
 /** Settings that aren't an object's: the project's, a layout's or a layer's (owner round 5). */
-export type SettingScope = "project" | "layout" | "layer";
+/** "file": a project file's own settings (e.g. a script's Purpose); then `layout` is the file's name and
+ *  `layer` its kind (sync audit). */
+export type SettingScope = "project" | "layout" | "layer" | "file";
 
 export interface PropsSetOp {
   k: "props.set";

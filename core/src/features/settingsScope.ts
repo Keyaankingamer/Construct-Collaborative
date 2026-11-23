@@ -7,6 +7,7 @@ import type { SettingScope } from "@cc/shared";
 import { SEL } from "../selectors.js";
 import { getActiveDoc } from "../editor.js";
 import { quiet, sleep, synthClick } from "../dom.js";
+import { FILE_ORDER, findItem, type FolderKind } from "./projectItems.js";
 
 /** A synthetic click at a point (on a tree's background, never the layout view). */
 function clickAt(el: Element, x: number, y: number) {
@@ -55,14 +56,15 @@ export interface ScopeSubject { scope: SettingScope; layout: string | null; laye
 
 /** Rows not synced per scope: names (renames change the project's structure; layers sync their own
  *  names) and per-user editor state (grid, snapping, margins, visible/locked/parallax in editor). */
-export const SCOPE_SKIP: Record<SettingScope, { sections: Set<string>; rows: Set<string> }> = {
+export const SCOPE_SKIP: Record<Exclude<SettingScope, "file">, { sections: Set<string>; rows: Set<string> }> = {
   project: { sections: new Set(), rows: new Set(["about\u0000Name"]) },
   layout: { sections: new Set(["editor"]), rows: new Set(["layout\u0000Name"]) },
   layer: { sections: new Set(["editor"]), rows: new Set(["layer properties\u0000Name"]) },
 };
 
 export function skipScopedRow(scope: SettingScope, section: string, label: string): boolean {
-  const s = SCOPE_SKIP[scope];
+  if (scope === "file") return label === "Name"; // renaming a file is a file change, not a setting
+  const s = SCOPE_SKIP[scope as Exclude<SettingScope, "file">];
   const sec = section.toLowerCase();
   return s.sections.has(sec) || s.rows.has(`${sec}\u0000${label}`);
 }
@@ -90,6 +92,14 @@ export function settingsScope(): ScopeSubject | null {
   if (first === "layer properties" && name) {
     const doc = getActiveDoc();
     return doc?.kind === "layout" ? { scope: "layer", layout: doc.name, layer: name } : null;
+  }
+  // a project file selected in the Project Bar: its own settings (sync audit)
+  if (first) {
+    const sel = document.querySelector(`${SEL.projectBar} ${SEL.treeItemWrap}[selected]`)?.parentElement;
+    if (sel) for (const kind of FILE_ORDER) {
+      const n = treeName(sel)?.textContent?.trim();
+      if (n && findItem(kind, n) === sel) return { scope: "file", layout: n, layer: kind };
+    }
   }
   return null;
 }
@@ -126,6 +136,9 @@ export async function selectScope(want: ScopeSubject): Promise<boolean> {
   if (sameScope(settingsScope(), want)) return true;
   if (want.scope === "project") {
     const n = treeName(document.querySelector(`${SEL.projectBar} ${SEL.treeProject}`));
+    if (n) clickTreeItem(n);
+  } else if (want.scope === "file") {
+    const n = treeName(findItem((want.layer ?? "general") as FolderKind, want.layout ?? ""));
     if (n) clickTreeItem(n);
   } else if (want.scope === "layout") {
     const it = [...document.querySelectorAll(`${SEL.projectBar} ${SEL.treeLayout}`)].find((i) => treeName(i)?.textContent?.trim() === want.layout);

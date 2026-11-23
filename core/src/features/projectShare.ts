@@ -17,11 +17,12 @@ import type { LayoutSync } from "./layout.js";
 import type { PropsReplay } from "./propsReplay.js";
 import { app } from "../app.js";
 import { SEL } from "../selectors.js";
-import { clickMenuPath, getDocTabs, getOpenProjects, getProjectFiles, getProjectName } from "../editor.js";
+import { clickMenuPath, getDocTabs, getEdition, getOpenProjects, getProjectFiles, getProjectName } from "../editor.js";
 import { catchDownload, every, h, hideUi, log, quiet, sleep, synthClick } from "../dom.js";
 import { snapshotProject } from "./structure.js";
 import { getSdk } from "../sdk.js";
 import { ADDON_ID } from "../addon.js";
+import { selectScope, settingsScope } from "./settingsScope.js";
 
 const BIG_PROJECT = 30 * 1024 * 1024;
 const TYPICAL_SPEED = 2 * 1024 * 1024; // bytes/s, a cautious guess for a VPN connection
@@ -54,7 +55,7 @@ function projectIdentity(): string | null {
 function comparable(id: string | null, typesLive: boolean, itemsLive = false): string | null {
   if (!id || !typesLive) return id;
   const [name, file, rest] = splitIdentity(id);
-  const live = ["objectType\u0000", "family\u0000", ...(itemsLive ? ["layout\u0000", "eventSheet\u0000", "timeline\u0000", "flowchart\u0000"] : [])];
+  const live = ["objectType\u0000", "family\u0000", ...(itemsLive ? ["layout\u0000", "eventSheet\u0000", "timeline\u0000", "flowchart\u0000", "model3d\u0000"] : [])];
   return `${name}\u0000${file}\u0000${rest.split("\u0001").filter((k) => !live.some((p) => k.startsWith(p))).join("\u0001")}`;
 }
 function splitIdentity(id: string): [string, string, string] {
@@ -235,6 +236,7 @@ export class ProjectShare {
     this.ui.banner("share", `Sharing "${name}" with your collaborators…`, "#0090FF");
     try {
       const t0 = performance.now();
+      await this.bundleAddons();
       const blob = await this.capture();
       if (!blob) throw new Error("Construct didn't produce a project file");
       quiet(this.layout.geometry.loadC3p(blob)); // drawing settings for exact overlay boxes (D43)
@@ -259,6 +261,41 @@ export class ProjectShare {
       this.ui.banner("share", null);
       this.sharing = false;
       if (this.forced) quiet(this.runForced());
+    }
+  }
+
+  private bundledFor: string | null = null;
+  /** Third-party addons travel with the copy everyone downloads only when the project's "Bundle
+   *  addons" setting is on (sync audit): turn it on, once per project, before sharing. The setting
+   *  only affects saved files; it syncs to everyone like any project setting. */
+  private async bundleAddons() {
+    const pk = getProjectName();
+    // A paid plan only: on the Free Edition the click leaves the setting on in the shared copy, and
+    // collaborators' free editors then refuse to open it (live test).
+    if (!pk || this.bundledFor === pk || getEdition() !== "paid") return;
+    this.bundledFor = pk;
+    const before = settingsScope();
+    const show = hideUi(`${SEL.propertiesBar}`);
+    try {
+      if (!(await selectScope({ scope: "project", layout: null, layer: null }))) return;
+      const row = [...document.querySelectorAll(`${SEL.propertiesBar} ${SEL.propRow}`)].find((r) => /^bundle addons$/i.test(r.querySelector(SEL.propName)?.textContent?.trim() ?? ""));
+      const box = row?.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+      if (box && !box.checked) {
+        box.click();
+        // Bundling addons needs a paid plan: the Free Edition answers with its notice (sync audit).
+        await sleep(150);
+        const notice = document.querySelector(`${SEL.freeEditionDialog}[open]`);
+        if (notice || !box.checked) {
+          (notice?.querySelector("button") as HTMLElement | null)?.click();
+          log("Bundle addons isn't available (Free Edition)");
+          return;
+        }
+        log("turned on Bundle addons");
+        this.ui.toast("Turned on Bundle addons in Project properties, so collaborators get any third-party addons with the project.", undefined, 7000);
+      }
+    } finally {
+      if (before) await selectScope(before);
+      show();
     }
   }
 

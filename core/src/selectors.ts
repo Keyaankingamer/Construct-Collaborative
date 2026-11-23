@@ -63,7 +63,7 @@ export const SEL = {
   treeParentClass: "parentItem", // folders; collapsed folders keep their children in the DOM (verified r506.4)
   // Project-bar item classes watched for structural changes (r506.4). Root folders ("Layouts",
   // "Object types", "Families", …) are the direct children of the project item and are skipped.
-  treeStructKinds: ["layout", "eventSheet", "objectType", "family", "timeline", "flowchart"],
+  treeStructKinds: ["layout", "eventSheet", "objectType", "family", "timeline", "flowchart", "model3d"],
 
   // --- preview: toolbar "Preview layout" (✅ div[title="Preview layout"] in ui-toolbar-split-button, r506.4); "Debug…" titles 🧪 ---
   previewControl: '[title^="Preview"], [aria-label^="Preview"], [title^="Debug"], [aria-label^="Debug"]',

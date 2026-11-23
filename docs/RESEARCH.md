@@ -558,3 +558,21 @@ Supersedes the "assumed / unverified" items of the section above.
   - A folder's contents follow it as a sibling ui-treeitem-children.
   - A folder with contents has the class parentItem; an empty folder doesn't.
   - Every folder (root folders except Families and Icons & screenshots, subfolders, and the Timelines' "Eases") shows the same sprite position for its icon; each item kind has its own.
+
+## Audit gaps (2026-11-23, r506.4)
+- ✅ **A failed assertion always shows Construct's crash dialog,** even when the caller catches the error: `window.assert` reports it before throwing. Internal methods whose checks are assertions (e.g. the single-global instance creator, "expected single global plugin type") must never be called speculatively. The Array-type creator checks with a plain Error ("wrong plugin type").
+- ✅ **Custom eases** (Timelines → Eases): items of class "timeline" whose model saves {name, linear, purpose, transitionKeyframes}. The loader replaces the keyframes in place. Copy gives type "transitions"; paste them into the Eases folder.
+- ✅ **3D models:**
+  - `AddOrReplaceProjectFile` refuses them ("invalid folder kind"), and `GetProjectFileByName` doesn't list them.
+  - The folder's Import is a submenu: From folder / From file, the latter through a hidden file input.
+  - Project Bar Copy of a model gives "models3d" JSON with the whole model (meshes, vertices…).
+  - Model items have the class model3d.
+- ✅ **Root folders, in order:** Layouts, Event sheets, Scripts (fileGroup), Object types, Families, Timelines, Flowcharts, 3D models (model3d), Sounds, Music, Videos, Fonts, Icons & screenshots, Files (fileGroup). Project file items have no class.
+- ✅ **Objects with no layout instances** (Array…):
+  - The editor's Insert dialog makes the one instance; `IProject.CreateObjectType` doesn't, and `IObjectType.GetAllInstances` throws ("unexpected type").
+  - The instance is in the internal type's instance set; `new SDK.IObjectInstance(internal)` wraps it.
+  - Its properties appear when the type is selected; with no instance there are none.
+- ✅ **The internal instance UID setter** (found via the loader's `hasOwnProperty("uid")`) updates the project's UID registry and handles a taken UID.
+- ✅ **"Bundle addons"** (Project properties → Editor) is paid-only. On the Free Edition the click shows #freeEditionLimitDialog but leaves the setting on in a shared copy, and other free editors then refuse to open that copy.
+- ✅ **`self.lang(key)`** returns the editor's UI strings in its language. common.copy / common.paste / common.rename / common.delete; ui.bars.project.menu.layoutFolderItem.add-subfolder.
+- ✅ **A script's properties:** Script properties → Name, Purpose (none / main / imports-for-events).

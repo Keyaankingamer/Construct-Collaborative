@@ -19,6 +19,7 @@ const KIND_LABEL: Record<string, string> = {
   family: "family",
   timeline: "timeline",
   flowchart: "flowchart",
+  model3d: "3D model",
 };
 
 /** Snapshot of structural project items as "kind\u0000name" keys. */

@@ -16,7 +16,7 @@ import { every, isShown, log, quiet, sleep } from "../dom.js";
 import { clickTreeItem } from "./settingsScope.js";
 import { controlValue, rowLabel, setControl } from "./propsRows.js";
 import { getSdk, typeCreating, type SdkObjectType } from "../sdk.js";
-import { pluginIdOf } from "../editorInternals.js";
+import { pluginIdOf, ensureTypeInstance, typeInstance } from "../editorInternals.js";
 import { projectKey } from "../editor.js";
 import type { ImageLocks } from "./images.js";
 
@@ -199,8 +199,12 @@ export class TypeSync {
     }
     this.unsent.delete(name);
     this.plugins.set(name, pluginId);
-    log("type.create", name, pluginId);
-    this.client.submit({ k: "type.create", name, pluginId });
+    // An object with no layout instances (Array, Dictionary…) keeps its settings on its one
+    // instance: send its UID so everyone's copy gets the same instance (sync audit).
+    let instanceUid: number | undefined;
+    try { ot.GetAllInstances(); } catch { instanceUid = typeInstance(ot)?.GetUID(); }
+    log("type.create", name, pluginId, instanceUid);
+    this.client.submit({ k: "type.create", name, pluginId, ...(instanceUid !== undefined ? { instanceUid } : {}) });
     // Its images (a Sprite's drawing, a Tiled Background's texture…) go along.
     let hasImages = false;
     try { hasImages = !!(ot.GetAnimations?.()?.length || ot.GetImage?.()); } catch { /* Text etc. have no images: it throws */ }
@@ -223,6 +227,8 @@ export class TypeSync {
         }
         const made = p.GetObjectTypeByName(op.name);
         if (!made) throw new Error(`created under another name`);
+        // its one instance, if it's that kind of object (a type made through the SDK has none)
+        if (op.instanceUid !== undefined) ensureTypeInstance(made, op.instanceUid);
         this.base?.types.add(op.name); // ours now: not a local change to send back
         this.plugins.set(op.name, op.pluginId);
         log("type created", op.name);
@@ -250,6 +256,9 @@ export class TypeSync {
       }
     } catch (e) {
       console.warn("[CC] couldn't apply", op, e);
+      // A third-party addon this copy doesn't have (sync audit): say which, and how to get it.
+      if (op.k === "type.create" && /plugin|addon/i.test(String((e as Error)?.message ?? e)))
+        return void this.ui.toast(`${who} added "${op.name}", which uses the addon "${op.pluginId}" that isn't installed here. Install it, or use "Sync entire project": the host's copy brings its addons.`, "#FFC53D", 10000);
       this.ui.toast(`Couldn't apply ${who}'s change to "${"name" in op ? op.name : "from" in op ? op.from : "containers"}". Ask the host to share the project again.`, "#E5484D", 7000);
     }
   }

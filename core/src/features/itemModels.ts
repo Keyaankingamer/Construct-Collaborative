@@ -12,10 +12,10 @@ import { getSdk } from "../sdk.js";
 
 type Fn = (...a: unknown[]) => unknown;
 type Model = Record<string, unknown>;
-export type ContentKind = "timeline" | "flowchart";
+export type ContentKind = "timeline" | "flowchart" | "ease";
 
 interface Methods { save: string; load: string }
-const methodCache = new Map<string, Map<object, Methods | null>>([["timeline", new Map()], ["flowchart", new Map()]]);
+const methodCache = new Map<string, Map<object, Methods | null>>([["timeline", new Map()], ["flowchart", new Map()], ["ease", new Map()]]);
 
 /** The serializer and loader of a model's class, by the format strings in their code. */
 function methodsOf(m: Model, kind: ContentKind): Methods | null {
@@ -37,6 +37,10 @@ function methodsOf(m: Model, kind: ContentKind): Methods | null {
     if (kind === "timeline") {
       if (src.includes("timelinesetfromjson") && src.includes("tracksRoot")) load = k;
       else if (src.includes("tracksRoot:") && src.includes("childrenNestedData")) save = k;
+    } else if (kind === "ease") {
+      // a custom ease (Timelines → Eases): {name, linear, purpose, transitionKeyframes} (sync audit)
+      if (src.includes(".transitionKeyframes)") && !src.includes("transitionKeyframes:")) load = k;
+      else if (src.includes("transitionKeyframes:")) save = k;
     } else {
       if (src.includes('hasOwnProperty("preset-nodes")') && src.includes(".nodes")) load = k;
       else if (src.includes('"preset-nodes":') && src.includes("nodes:")) save = k;
@@ -81,22 +85,19 @@ function* walkFolder(f: Model & { items: () => Iterable<Model> }, depth = 0): Ge
 export function models(kind: ContentKind): { name: string; model: Model }[] {
   const p = internalProject();
   if (!p) return [];
+  // (a root folder can hold two kinds: Timelines has the eases in its Eases subfolder)
+  const out: { name: string; model: Model }[] = [];
+  const seen = new Set<Model>();
   for (const root of Object.values(p)) {
     if (!isFolder(root)) continue;
-    const out: { name: string; model: Model }[] = [];
-    let matched = false;
     for (const m of walkFolder(root)) {
-      if (!methodsOf(m, kind)) {
-        if (matched) continue;
-        break; // a folder of something else
-      }
-      matched = true;
+      if (seen.has(m) || !methodsOf(m, kind)) continue;
+      seen.add(m);
       const j = save(m, kind);
       if (j && typeof j.name === "string") out.push({ name: j.name, model: m });
     }
-    if (matched) return out;
   }
-  return [];
+  return out;
 }
 
 /** A model's contents as saved in the project (null if not readable). */
@@ -128,6 +129,7 @@ export async function load(m: Model, kind: ContentKind, json: Record<string, unk
 export const VIEW_KEYS: Record<ContentKind, string[]> = {
   timeline: ["playheadTime", "scale", "showingInterpolationModes", "showingResultModes", "showingEases", "showingPathModes"],
   flowchart: [],
+  ease: [],
 };
 
 /** Contents without view fields (for comparing and sending). */

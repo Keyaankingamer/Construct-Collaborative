@@ -46,6 +46,19 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Audit gaps fixed (2026-11-23, 0.4.6).** Owner: "Fix the gaps". Verified with two copies unless noted:
+1. **Custom eases** sync: added (pasted straight into Eases) and their curves (D76's loader, ease kind). ✅
+2. **3D models** sync as Project Bar items (Copy gives type "models3d" with the whole model; the SDK can't read or add them). ✅
+3. **Folders of file kinds** (Scripts, Sounds, Music, Videos, Fonts, Icons, Files, 3D models) join D80. Root folders are found by order and class, not their names. Not tested: subfolders there need a paid plan.
+4. **A project file's own settings** (e.g. a script's Purpose): a new "file" settings scope. ✅
+5. **Files up to 200 MB** live (was 25 MB); the room keeps up to 768 MB of blobs. ✅ (30 MB tested)
+6. **Animation folders:** still not synced (they'd need more minified internals with no stable anchor).
+7. **Plugin properties when no layout tab is in front** are sent. **Objects with no layout instances** (Array, Dictionary, JSON…) now get their instance on every copy, with the sender's UID (before, the receiver had the type but no instance, so their settings went nowhere). ✅ Array Width.
+8. **Same UIDs on every copy:** a created object takes its sender's UID when free (Construct's own UID setter). ✅
+9. **Third-party addons:** a host on a paid plan turns on "Bundle addons" (paid-only), so downloaded copies carry them. A guest missing an addon gets a message naming it. Not tested (needs a paid account and an addon).
+- **Language:** the Project Bar menus now use Construct's own strings (`self.lang`: common.copy, common.paste, common.rename, common.delete, …add-subfolder), and file folders are found by order. Other replays still match English labels.
+- **Found and fixed while testing:** a crash. Calling an internal creator whose check is an assertion shows Construct's crash dialog even when the error is caught. Only the non-asserting creator is used now (RESEARCH).
+
 **Sync audit (2026-11-23, after 0.4.5).** Owner: "do a final check to see everything that isn't synced". Checked every part of a project against the code, with live probes where unsure.
 
 Not synced yet:
@@ -307,6 +320,7 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D78 | **Room blob eviction.** When a blob doesn't fit, unreferenced blobs older than 10 minutes go, oldest first; kept: each object type's latest images and each project file's latest version | Script versions filled the room's 256 MB | Refusing new blobs |
 | D79 | **Undo guard.** If the newest change here came from someone else, the first Ctrl/Cmd+Z only explains (it would revert their change for everyone); a second press within 4 s undoes. The key hook is registered when the core loads, before Construct's | Owner round 14 ("undo after a collaborator's change") | Reordering Construct's undo history (not reachable) |
 | D80 | **Project Bar folders.** Sender: StructureSync snapshots each kind's folder paths and every item's folder (DOM: a folder's contents follow it as a sibling container; a folder, even an empty one, has the Layouts root's icon, while each item kind has its own; verified r506.4). After two equal polls and recent input it sends `item.folderRename` (one gone and one new beside it, with descendants rewritten), `item.folderAdd` (shallow first), `item.move` (a new item inside a folder counts as a move, since others paste it into the root), and `item.folderDelete` (deep first). Receiver: folder add via the folder's "Add subfolder" menu and the name box; if Construct shows the Free Edition notice (subfolders need a paid plan), a folder paste (layouts, event sheets, timelines, flowcharts; object types and families don't paste folders). Rename and delete via the menus (an empty folder deletes without asking). Moves are a synthetic pointer drag in the Project Bar, never outside it. A move whose item hasn't arrived waits up to 20 s outside the queue. Empty folders are no longer mistaken for items | Owner: "Sync folders too" | Construct's folder model internals (the UI routes work and survive updates better) |
+| D81 | **Audit gaps (0.4.6).** Eases as a content kind ("transitionKeyframes" anchors); `item.add` carries the sender's folder and pastes straight into it. 3D models are an item kind (Project Bar Copy/Paste, "models3d"). File-kind folders in D80, with roots found by order. A "file" settings scope (`layout` = file name, `layer` = kind). Files up to 200 MB, room blobs to 768 MB. Plugin properties are sent with any tab in front. `type.create.instanceUid` for objects with no layout instances: the receiver makes the instance with the type's internal creator (found by "wrong plugin type" + "objectinstanceadd") and sets the UID. Created objects take the sender's UID (internal setter found by the loader's `hasOwnProperty("uid")`). Paid hosts turn on Bundle addons before sharing. Project Bar menu labels come from Construct's language strings. **Never call an internal method whose checks are assertions** (they raise the crash dialog even when caught) | Owner: "Fix the gaps" (sync audit) | Animation folders (left: no stable anchors) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -381,7 +395,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 13 (0.4.3): close for everyone (D72), faster downloads with cache and delta (D73), big-image connection drops (D74). Verified with two copies (address and invite code).
 - [x] Owner round 14 (0.4.4): structure by anyone (D75), timeline/flowchart contents (D76), instance hierarchy/mesh/lock/visibility (D77), room storage (D78), same-line script merges, undo guard (D79). Verified with two copies.
 - [x] Owner round 15 (0.4.5): Project Bar folders (D80), verified with two copies.
-- [ ] Owner retest of 0.4.5 (round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Audit gaps (0.4.6, D81): eases, 3D models, file folders, file settings, 200 MB files, plugin properties off-layout and objects with no layout instances, same UIDs, addon bundling, localized Project Bar menus. Verified with two copies except file folders and addon bundling (paid-only).
+- [ ] Owner retest of 0.4.6 (audit gaps, round 15, round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Folders too since 0.4.5 (D80).
 - [ ] Known limits:
   - two people changing the same characters of a script: the receiver keeps theirs, with a message (different places on one line merge since 0.4.4);
@@ -513,6 +528,32 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-23 · Audit gaps (Claude Opus 5.5), v0.4.6
+- **Owner:** "Fix the gaps".
+- **Probes (r506.4):**
+  - an ease model's serializer and loader;
+  - root folder order and classes; file items have no class;
+  - `AddOrReplaceProjectFile` refuses 3D models ("invalid folder kind"), and `GetProjectFileByName` doesn't see them;
+  - the 3D models folder's Import is a submenu (From folder / From file); Project Bar Copy of a model gives "models3d" with the whole model;
+  - a script's properties (Purpose: none / main / imports-for-events);
+  - an Array made through the SDK has no instance, and `GetAllInstances` throws on it;
+  - the internal type's creators: "wrong plugin type" is a plain Error, "expected single global plugin type" is an assertion;
+  - the instance UID setter keeps the registry;
+  - "Bundle addons" is paid-only;
+  - `self.lang` keys for the menu labels.
+- **Verified with two copies:**
+  - an ease added, and its curve;
+  - a script's Purpose;
+  - a 30 MB file;
+  - an inserted Array (same instance UID on both copies, Width 42 arrives);
+  - created objects with the same UIDs after the counters diverged;
+  - a 3D model;
+  - regression: structure, folders, instance extras.
+- **A crash found and fixed during testing:** an assertion in an internal creator raised the crash dialog (RESEARCH).
+- **Paid-only, not tested:** file-kind subfolders, Bundle addons.
+- **Not done:** animation folders.
+- **Tests:** 156 TS and 4 Rust tests, lint, typecheck.
 
 ### 2026-11-23 · Sync audit (Claude Opus 5.5), after 0.4.5
 - **Owner:** "do a final check to see everything that isn't synced".

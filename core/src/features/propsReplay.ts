@@ -240,7 +240,9 @@ export class PropsReplay {
     if (!ref || value === null) return;
     if (!subject) return this.onScopedChange(ref, value);
     const sec = ref.section.toLowerCase();
-    if (SKIP_SECTIONS.has(sec) || SKIP_ROWS[sec]?.has(ref.label)) return;
+    // The plugin's own properties go through the SDK for instances; an object type with no instance
+    // shown (Array, Dictionary, Audio…: properties kept on the type) is replayed here (sync audit).
+    if ((SKIP_SECTIONS.has(sec) && subject.uid !== undefined) || SKIP_ROWS[sec]?.has(ref.label)) return;
     const doc = getActiveDoc();
     // A family selected in the Project Bar: the bar edits one of its instances, under family section
     // names. Sent as that instance's edit, under the names its own view uses, which every copy can
