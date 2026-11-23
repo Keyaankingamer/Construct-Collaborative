@@ -49,11 +49,13 @@ function projectIdentity(): string | null {
   return `${name}\u0000${file}\u0000${[...snapshotProject()].sort().join("\u0001")}`;
 }
 
-/** The identity to compare: without object types and families when those sync live (D56). */
-function comparable(id: string | null, typesLive: boolean): string | null {
+/** The identity to compare: without object types and families when those sync live (D56), and
+ *  without layouts, event sheets, timelines and flowcharts when those do too (D75). */
+function comparable(id: string | null, typesLive: boolean, itemsLive = false): string | null {
   if (!id || !typesLive) return id;
   const [name, file, rest] = splitIdentity(id);
-  return `${name}\u0000${file}\u0000${rest.split("\u0001").filter((k) => !(k.startsWith("objectType\u0000") || k.startsWith("family\u0000"))).join("\u0001")}`;
+  const live = ["objectType\u0000", "family\u0000", ...(itemsLive ? ["layout\u0000", "eventSheet\u0000", "timeline\u0000", "flowchart\u0000"] : [])];
+  return `${name}\u0000${file}\u0000${rest.split("\u0001").filter((k) => !live.some((p) => k.startsWith(p))).join("\u0001")}`;
 }
 function splitIdentity(id: string): [string, string, string] {
   const a = id.indexOf("\u0000");
@@ -169,11 +171,14 @@ export class ProjectShare {
     if (!this.client.live || !this.hosting() || this.sharing) return;
     // Object types sync live only if everyone here has SDK access ("layout" cap): else share copies.
     const typesLive = !!getSdk() && [...this.client.members.values()].every((m) => m.client.caps.includes("layout"));
+    // Layouts, event sheets, timelines and flowcharts too, if everyone takes them live (D75). Late
+    // joiners still get them: the room replays every change made after the copy they download.
+    const itemsLive = typesLive && [...this.client.members.values()].every((m) => m.client.caps.includes("structure"));
     const id = projectIdentity();
     if (!id) return this.hostClosed();
     this.closedChecks = 0;
     const roomHas = this.client.project?.hash;
-    const upToDate = comparable(id, typesLive) === comparable(this.sharedIdentity, typesLive) && !!roomHas && roomHas === this.sharedHash;
+    const upToDate = comparable(id, typesLive, itemsLive) === comparable(this.sharedIdentity, typesLive, itemsLive) && !!roomHas && roomHas === this.sharedHash;
     if (upToDate) return void (this.candidate = null);
     // wait until the project has finished opening (same identity on two checks, no dialog open)
     if (this.candidate !== id || document.querySelector(SEL.openDialog)) return void (this.candidate = id);

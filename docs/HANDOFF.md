@@ -46,6 +46,19 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 14 (2026-11-23, 0.4.4): everything that wasn't synced, synced.** Owner: "everything that's not synced we can sync!" Verified with two copies, both directions:
+- **Project structure, by anyone (D75):** layouts, event sheets, timelines and flowcharts added (with their contents), renamed and deleted reach everyone. This goes through the Project Bar's own Copy / Paste / Rename / Delete, answered in memory (the clipboard is never touched). The host no longer re-shares the whole project for these.
+- **Timeline and flowchart contents (D76):** edits are loaded into the existing item through Construct's own loader, so events that refer to it are kept. Each person keeps their own playhead and zoom. A flowchart that's open here updates when its tab is closed.
+- **Hierarchy, mesh, lock, editor visibility, instance-tree entry (D77):** through Construct's instance model; parent/child links use each copy's own UIDs.
+- **Smaller limits:**
+  - The room's 256 MB blob store drops versions nothing needs any more instead of filling up (D78).
+  - Two people editing the same script line in different places both keep their edits (character-level merge).
+  - Ctrl+Z right after a collaborator's change warns first, and goes ahead on a second press (D79).
+- **Also fixed:**
+  - Capabilities are re-announced when they change mid-session (a copy that added the Collab object counted as unable to sync).
+  - A false "deleted object type ConstructCollab" notice when the bridge appeared.
+  - Old notices replayed from the room log.
+
 **Owner round 13 (2026-11-22, 0.4.3): closing together, faster downloads, big images.** Verified with two copies:
 - **The host closes the project, everyone's closes (D72).** Guests' copies close about a second after the host's. A downloaded copy closes without asking (its changes are already shared).
 - **Project downloads (D73).** On a 58 MB project (four 2048×2048 noise images), full sync, this PC:
@@ -263,6 +276,11 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D72 | **The host closing the project closes it for everyone.** The host's editor sends `project.close` once the project it shared from this page has been gone for two checks (500 ms apart, no dialog up); the hub clears the room's project and sends `project: null`. Guests close the room's project: a downloaded copy without saving (its changes are the room's), a copy they opened themselves through Construct's own unsaved-changes question. After a reload (addon install, Ctrl+R) the host's page shared nothing yet, so nothing is closed | Owner round 13: "when the host closes a project the collaborators should also have their project closed" | Leave guests on a project the room no longer has |
 | D73 | **Faster project transfers.** (1) **Loopback endpoint:** the app serves `http://localhost:<port>/<token>/put|take/<hash>` on 127.0.0.1 and ::1 (random per-run token, CORS only for https://editor.construct.net, `app_state.bulk`); the editor hands the host's file over and takes the guest's file as raw bytes; base64 IPC stays as the fallback (now with native base64). (2) **Cache:** guests keep the last 3 project files (`<data>/project-cache/<sha256>.c3p`); a version they have opens without downloading. (3) **Delta:** `project.get` carries `have` (cached hashes); the host keeps its last 3 earlier versions and sends an rsync-style delta (2 KB blocks, rolling checksum, copies + literals) when it is under 90% of the file and the base is at least half its size; `project.begin` then has `base` and `full`. The guest's app rebuilds the file; the editor checks its SHA-256 and downloads in full if it doesn't match. Direct connections pass parts to the app 1 MB at a time, in order | Owner round 13: "try to improve download speeds for projects"; measured: 21 of 26 s were base64 over the editor's IPC fallback | A Tauri custom protocol for the editor (blocked by Construct's CSP); compressing the .c3p (already a zip of PNGs) |
 | D74 | **Room WebSocket limits 512 MB (were the library's 16 MB frames).** Images travel as one `blob.put` message; a 14 MB image (~19 MB base64) closed the connection, and ops sent during the reconnect were lost. App host and client (`ws_config()`), and the headless server's `maxPayload` | Live test: a new object type sent right after a big image never reached the room | Splitting blobs into parts (bigger change; the limit was the actual fault) |
+| D75 | **Project items live, by anyone.** `item.add` carries the item as the Project Bar's Copy writes it (clipboard JSON, full contents); `item.rename`; `item.delete`. Copy: a copy event on the selected item (layouts, event sheets, flowcharts answer synchronously), else the menu's Copy with `navigator.clipboard.writeText` answered in memory (timelines). Paste into the kind's root folder: a paste event, else the menu's Paste with `readText` answered in memory; a renamed copy ("Timeline 2") is renamed to the sender's name. Rename: menu Rename, inline box, Enter. Delete: menu Delete, confirm. Menus, name box and confirm dialogs invisible. Never delete + paste for a change: deleting removes events that refer to the item (verified: "Go to Layout 2" vanished). StructureWatch sends ops when everyone has the `structure` capability (else the old notice + host copy); replays rebase it (no echo). The host's identity check ignores these kinds then (late joiners get them by replay). Capabilities are re-announced mid-session with a `caps` message | Owner round 14: sync everything | Host project copy only (D23) |
+| D76 | **Timeline and flowchart contents through Construct's own loader.** Every project item has a serializer and loader; a timeline's loader replaces its tracks and fires `timelinesetfromjson` (its editor refreshes), a flowchart's replaces its node list. Found by format strings in their code (`tracksRoot:`, `"preset-nodes":`), never by minified name; models found by walking the internal project's folders (`items()`). Sender polls each second after recent input, two equal reads, without view fields (playhead, scale, showing*); receiver keeps its own view fields. A flowchart open here is parked until its tab closes (its editor doesn't refresh) | Owner round 14 | Delete + paste (loses references); driving the timeline/flowchart editors (disruptive) |
+| D77 | **Instance hierarchy, mesh, lock, visibility, instance-tree entry through the instance model.** The instance serializer writes `sceneGraphData` (UIDs), `mesh`, `instanceFolderItem`, `showing`, `locked`; the loader's own sub-methods apply each. They are found by regexes over the loader's source anchored on those keys, plus the setters' event names (`objectinstanceremovechild` etc.). `extras.set` ops; UIDs in scene graph data travel as gids. Polled every 600 ms after recent input on the open layout. Verified: lock, hide, link, 3x4 mesh, unlink and unlock both ways, same internal links | Owner round 14 | Clicking the layout view (crashes Construct) |
+| D78 | **Room blob eviction.** When a blob doesn't fit, unreferenced blobs older than 10 minutes go, oldest first; kept: each object type's latest images and each project file's latest version | Script versions filled the room's 256 MB | Refusing new blobs |
+| D79 | **Undo guard.** If the newest change here came from someone else, the first Ctrl/Cmd+Z only explains (it would revert their change for everyone); a second press within 4 s undoes. The key hook is registered when the core loads, before Construct's | Owner round 14 ("undo after a collaborator's change") | Reordering Construct's undo history (not reachable) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -335,11 +353,12 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [ ] **First Mac run** (CI build: Actions → CI → Run workflow, or push tag v0.4.1): see §7 item 9.
 - [x] Owner round 12 (0.4.2): family behaviors / effects / instance variables and their values, set-aside failed changes (D69, D70), paste wait for fast event edits (D71), Instances Bar reopen, property discovery retry. Verified with two copies.
 - [x] Owner round 13 (0.4.3): close for everyone (D72), faster downloads with cache and delta (D73), big-image connection drops (D74). Verified with two copies (address and invite code).
-- [ ] Owner retest of 0.4.3 (round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
-- [ ] Not synced live: hierarchy (scene graph) links, meshes, per-instance lock / visibility / instance folders. Adding / removing layouts, event sheets, timelines and flowcharts still goes through the host's project copy (D23).
+- [x] Owner round 14 (0.4.4): structure by anyone (D75), timeline/flowchart contents (D76), instance hierarchy/mesh/lock/visibility (D77), room storage (D78), same-line script merges, undo guard (D79). Verified with two copies.
+- [ ] Owner retest of 0.4.4 (round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Still not synced: which **folder** an item is in (new items land in their kind's root folder) and moving items between folders.
 - [ ] Known limits:
-  - two people changing the same lines of a script: the receiver keeps theirs, with a message;
-  - each sent script version is a room blob (256 MB room limit; old versions aren't evicted yet);
+  - two people changing the same characters of a script: the receiver keeps theirs, with a message (different places on one line merge since 0.4.4);
+  - each sent script version is a room blob; since 0.4.4 old ones are dropped when the 256 MB room limit is reached (D78);
   - in Orthographic, objects above Z 0 aren't drawn by the editor at all, so boxes show their flat position;
   - the free edition allows 2 layers (Construct shows `#freeEditionLimitDialog`).
 
@@ -467,6 +486,33 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-23 · Owner round 14 (Claude Opus 5.5), v0.4.4: everything synced
+- **Owner:** "Then everything that's not synced we can sync!"
+- **Research (r506.4):**
+  - the editor SDK has nothing for layouts, timelines, flowcharts or hierarchy;
+  - the Project Bar menus have Copy / Paste / Rename / Delete for every item;
+  - every project item has a serializer and a loader;
+  - an instance's saved form includes hierarchy, mesh, lock, visibility and its tree entry;
+  - deleting an item removes events that refer to it.
+- **Built:** `projectItems.ts`, `structureSync.ts` (D75), `itemModels.ts` (D76), `instanceExtras.ts` (D77), room eviction (D78), character-level script merge, `undoGuard.ts` (D79), the `caps` message, and `cdp.mjs key ctrl+z`.
+- **Verified with two copies (scratchpad `verify-structure.sh`, `verify-extras.sh`), both directions:**
+  - Alice adds a layout with its event sheet → Bob has both;
+  - Alice renames it → Bob too; Bob deletes the sheet → Alice too;
+  - Alice changes a timeline's length → Bob too, his playhead kept;
+  - a flowchart change → Bob;
+  - lock, hide, parent/child link, a 3x4 mesh, unlink and unlock;
+  - undo guard: the first Ctrl+Z warned, the second undid for both;
+  - no project re-share card for any of it.
+- **Regression:** the family/settings suite (round 12) is unchanged; its "stuck" queue was again my test leaving Bob's rename box open.
+- **Tests:** 156 TS (2 new merge, 2 new room) and 4 Rust tests, lint, typecheck.
+- **Not verified:**
+  - timeline and flowchart edits made in their real editors (tests changed them through the same model the editors use);
+  - hierarchy and mesh made through the layout view's own menus (tests used the same internal methods);
+  - real instance folders;
+  - adding a timeline or flowchart (the free-edition test copies allow one each).
+- **Not synced:** which folder an item is in, and moving items between folders.
+- **Risk:** D76/D77 use Construct internals found by format strings. A Construct update that changes them turns those parts off (a console warning); they don't break anything else.
 
 ### 2026-11-22 · Owner round 13 (Claude Opus 5.5), v0.4.3
 - **Owner:** "when the host closes a project the collaborators should also have their project closed, and try to improve download speeds for projects". (Before that: "you can't type in the textboxes of the collab app"; trusted CDP clicks and typing into the name box of the installed 0.4.2 worked, so it wasn't reproduced; it may be OS focus. The owner moved on.)

@@ -44,27 +44,63 @@ export function diffLines(a: string[], b: string[]): Hunk[] {
   return hunks;
 }
 
-const same = (x: Hunk, y: Hunk) => x.start === y.start && x.end === y.end && x.lines.length === y.lines.length && x.lines.every((l, k) => l === y.lines[k]);
 
-/** Merge `mine` and `theirs`, both edited from `base`. Null when their edits overlap differently. */
+/** Three-way merge of two edited copies of `b` (any units: lines, characters). `fallback` merges a
+ *  region both sides changed (its base, mine, theirs); without it such a region is a conflict. */
+function mergeSeq(b: string[], hm: Hunk[], ht: Hunk[], fallback?: (base: string[], mine: string[], theirs: string[]) => string[] | null): string[] | null {
+  const all = [...hm.map((h) => ({ h, mine: true })), ...ht.map((h) => ({ h, mine: false }))].sort((x, y) => x.h.start - y.h.start || x.h.end - y.h.end);
+  // groups of changes that overlap (or are insertions at the same point)
+  const groups: { start: number; end: number; items: { h: Hunk; mine: boolean }[] }[] = [];
+  for (const it of all) {
+    const g = groups[groups.length - 1];
+    if (g && (it.h.start < g.end || (it.h.start === g.end && (it.h.start === it.h.end || g.start === g.end)) || (it.h.start === g.start && it.h.start === g.end))) {
+      g.items.push(it);
+      g.end = Math.max(g.end, it.h.end);
+    } else groups.push({ start: it.h.start, end: it.h.end, items: [it] });
+  }
+  const out: string[] = [];
+  let pos = 0;
+  for (const g of groups) {
+    out.push(...b.slice(pos, g.start));
+    pos = g.end;
+    const mineH = g.items.filter((x) => x.mine).map((x) => x.h), theirsH = g.items.filter((x) => !x.mine).map((x) => x.h);
+    const apply = (hs: Hunk[]) => {
+      const r: string[] = [];
+      let p = g.start;
+      for (const h of hs) {
+        r.push(...b.slice(p, h.start), ...h.lines);
+        p = h.end;
+      }
+      r.push(...b.slice(p, g.end));
+      return r;
+    };
+    if (!mineH.length || !theirsH.length) {
+      out.push(...apply(mineH.length ? mineH : theirsH));
+      continue;
+    }
+    const m = apply(mineH), t = apply(theirsH);
+    if (m.length === t.length && m.every((x, i) => x === t[i])) { out.push(...m); continue; } // the same change
+    const merged = fallback?.(b.slice(g.start, g.end), m, t) ?? null;
+    if (!merged) return null;
+    out.push(...merged);
+  }
+  out.push(...b.slice(pos));
+  return out;
+}
+
+/** Merge `mine` and `theirs`, both edited from `base`. Line by line; where both changed the same
+ *  lines, character by character (owner round 14: two people typing on one line both keep their
+ *  edits when they're in different places on it). Null when they changed the same characters. */
 export function merge3(base: string, mine: string, theirs: string): string | null {
   if (mine === theirs || theirs === base) return mine;
   if (mine === base) return theirs;
   const b = base.split("\n");
-  const hm = diffLines(b, mine.split("\n")), ht = diffLines(b, theirs.split("\n"));
-  const all = [...hm.map((h) => ({ h, mine: true })), ...ht.map((h) => ({ h, mine: false }))].sort((x, y) => x.h.start - y.h.start || x.h.end - y.h.end);
-  const out: string[] = [];
-  let pos = 0;
-  let last: Hunk | null = null;
-  for (const { h } of all) {
-    if (last && same(last, h)) continue; // both made the identical change
-    // Overlapping (or touching insertions at the same point) changes from both sides: conflict.
-    if (last && (h.start < last.end || (h.start === last.start && h.start === last.end))) return null;
-    if (h.start < pos) return null;
-    out.push(...b.slice(pos, h.start), ...h.lines);
-    pos = h.end;
-    last = h;
-  }
-  out.push(...b.slice(pos));
-  return out.join("\n");
+  const byChars = (rb: string[], rm: string[], rt: string[]): string[] | null => {
+    const cb = [...rb.join("\n")], cm = [...rm.join("\n")], ct = [...rt.join("\n")];
+    if (cb.length * Math.max(cm.length, ct.length) > 4_000_000) return null; // too big to compare
+    const r = mergeSeq(cb, diffLines(cb, cm), diffLines(cb, ct));
+    return r ? r.join("").split("\n") : null;
+  };
+  const r = mergeSeq(b, diffLines(b, mine.split("\n")), diffLines(b, theirs.split("\n")), byChars);
+  return r ? r.join("\n") : null;
 }

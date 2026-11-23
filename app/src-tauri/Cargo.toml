@@ -1,6 +1,6 @@
 [package]
 name = "construct-collab"
-version = "0.4.3"
+version = "0.4.4"
 description = "Construct Collab: live collaboration for the Construct 3 editor"
 authors = ["Construct Collab contributors"]
 license = "MIT"

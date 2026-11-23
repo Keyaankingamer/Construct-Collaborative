@@ -105,6 +105,23 @@ export class CollabClient {
   project: ProjectInfo | null = null;
 
   /** Change name/colour in place (no leave/rejoin). The room answers with the colour we got. */
+  private sentCaps = "";
+  private helloCaps(): string[] {
+    const caps = this.env.caps();
+    this.sentCaps = caps.join(",");
+    return caps;
+  }
+  /** Tell the room if what this copy can sync has changed since it joined. */
+  refreshCaps() {
+    if (!this.live) return;
+    const caps = this.env.caps();
+    const k = caps.join(",");
+    if (!this.sentCaps) this.sentCaps = k;
+    if (k === this.sentCaps) return;
+    this.sentCaps = k;
+    this.transport.send({ t: "caps", caps });
+  }
+
   updateProfile(name: string, color?: string) {
     this.settings.name = name;
     this.settings.color = color;
@@ -159,7 +176,7 @@ export class CollabClient {
       proto: PROTOCOL_VERSION,
       secret: this.settings.password || undefined,
       user: { id: this.settings.userId, name: this.settings.name, color: this.settings.color },
-      client: { c3Release: this.env.release(), edition: this.env.edition(), coreVersion: CORE_VERSION, caps: this.env.caps() },
+      client: { c3Release: this.env.release(), edition: this.env.edition(), coreVersion: CORE_VERSION, caps: this.helloCaps() },
       lastSeq: this.head > 0 ? this.head : undefined,
       roomId: this.roomId ?? undefined,
     });

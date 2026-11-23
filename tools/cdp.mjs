@@ -43,9 +43,13 @@ if (cmd === "eval") {
   else console.log(JSON.stringify(r.result.value, null, 2));
 } else if (cmd === "key") {
   // A real (trusted) key press, e.g.: node tools/cdp.mjs 9223 key editor.construct F5
-  const vk = { F5: 116, F6: 117, Escape: 27, Enter: 13, Delete: 46, Backspace: 8, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35 }[arg] ?? (arg.length === 1 ? arg.toUpperCase().charCodeAt(0) : 0);
-  const code = arg.length === 1 ? `Key${arg.toUpperCase()}` : arg;
-  for (const type of ["rawKeyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key: arg, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+  // modifiers as a prefix: ctrl+z, shift+ArrowDown, ctrl+shift+s (CDP bitmask: alt 1, ctrl 2, meta 4, shift 8)
+  const parts = arg.split("+");
+  const key = parts.pop() || "+";
+  const modifiers = parts.reduce((m, p) => m | ({ alt: 1, ctrl: 2, meta: 4, cmd: 4, shift: 8 }[p.toLowerCase()] ?? 0), 0);
+  const vk = { F5: 116, F6: 117, Escape: 27, Enter: 13, Delete: 46, Backspace: 8, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35 }[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+  const code = key.length === 1 ? `Key${key.toUpperCase()}` : key;
+  for (const type of ["rawKeyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
   console.log("pressed", arg);
 } else if (cmd === "click") {
   // A real (trusted) mouse click in the middle of the first element matching a CSS selector.

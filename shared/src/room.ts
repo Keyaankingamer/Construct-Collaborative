@@ -88,6 +88,8 @@ export class RoomCore {
   }
   private locks = new Map<string, Lock>();
   private blobs = new Map<string, { mime: string; data: string }>();
+  /** When each blob was stored (eviction keeps recent ones: their op may still be on its way). */
+  private blobAt = new Map<string, number>();
   private blobBytes = 0;
   private edition: C3Edition | null = null;
   private coreVersion: string | null = null;
@@ -105,6 +107,30 @@ export class RoomCore {
       blobLimitBytes: opts.blobLimitBytes ?? 256 * 1024 * 1024,
     };
     this.id = opts.id ?? randomId();
+  }
+
+  /** Make room for `need` bytes (owner round 14, D78): drop blobs nothing needs any more, oldest
+   *  first. Kept: each object type's latest images (img.replace) and each project file's latest
+   *  version (file.put, incl. scripts), plus anything stored in the last 10 minutes. */
+  private evictBlobs(need: number): void {
+    const keep = new Set<string>();
+    const latestImg = new Map<string, Op>();
+    const latestFile = new Map<string, Op>();
+    for (const e of this.log) {
+      if (e.op.k === "img.replace") latestImg.set(e.op.objectType, e.op);
+      else if (e.op.k === "file.put" || e.op.k === "file.delete") latestFile.set(`${e.op.kind}\u0000${e.op.name}`, e.op);
+    }
+    for (const op of latestImg.values()) if (op.k === "img.replace") for (const a of op.animations) for (const fr of a.frames) keep.add(fr.blob);
+    for (const op of latestFile.values()) if (op.k === "file.put") keep.add(op.hash);
+    const recent = Date.now() - 10 * 60_000;
+    const old = [...this.blobs.keys()].filter((h) => !keep.has(h) && (this.blobAt.get(h) ?? 0) < recent).sort((a, b) => (this.blobAt.get(a) ?? 0) - (this.blobAt.get(b) ?? 0));
+    for (const h of old) {
+      if (this.blobBytes + need <= this.opts.blobLimitBytes) break;
+      this.blobBytes -= this.blobs.get(h)!.data.length;
+      this.blobs.delete(h);
+      this.blobAt.delete(h);
+      this.changes++;
+    }
   }
 
   // ---------------- persistence ----------------
@@ -186,6 +212,10 @@ export class RoomCore {
         mergePresence(s.member.presence, msg.patch);
         return [{ target: { except: sessionId }, msg: { t: "presence", sessionId, patch: msg.patch } }];
       }
+      case "caps": {
+        s.member.client = { ...s.member.client, caps: msg.caps.slice() };
+        return [{ target: { all: true }, msg: { t: "member", member: s.member } }];
+      }
       case "profile": {
         const me = s.member;
         const taken = new Set<string>();
@@ -208,10 +238,12 @@ export class RoomCore {
       case "blob.put": {
         if (!this.blobs.has(msg.hash)) {
           const size = msg.data.length;
+          if (this.blobBytes + size > this.opts.blobLimitBytes) this.evictBlobs(size);
           if (this.blobBytes + size > this.opts.blobLimitBytes) {
             return [{ target: { to: sessionId }, msg: { t: "notice", level: "error", text: "Room blob storage full" } }];
           }
           this.blobs.set(msg.hash, { mime: msg.mime, data: msg.data });
+          this.blobAt.set(msg.hash, Date.now());
           this.blobBytes += size;
           this.changes++;
         }

@@ -1,14 +1,15 @@
-// Structural change notices (HANDOFF Phase 6). Adding, removing or renaming layouts, event sheets,
-// object types, families, timelines or flowcharts can't be synced live yet. When the local user does
-// one, we tell collaborators so they know to reload once the project is saved and shared.
+// Structural changes (HANDOFF Phase 6). Layouts, event sheets, timelines and flowcharts added,
+// renamed or deleted are sent live when everyone can take them (StructureSync, D75); otherwise (an
+// older copy in the room) collaborators get a notice and the host's project copy carries them.
 // Source: project-bar DOM. Collapsed folders keep their items in the DOM (verified r506.4).
 import type { NoticeOp } from "@cc/shared";
 import type { CollabClient } from "../client.js";
 import { SEL } from "../selectors.js";
-import { every, log } from "../dom.js";
+import { every, log, quiet } from "../dom.js";
 import { getSdk } from "../sdk.js";
 import { projectKey } from "../editor.js";
 import type { UI } from "../ui/ui.js";
+import type { StructureSync } from "./structureSync.js";
 
 const KIND_LABEL: Record<string, string> = {
   layout: "layout",
@@ -68,16 +69,28 @@ export class StructureWatch {
   private candidate: { key: string; snap: Set<string> } | null = null;
   private lastInput = 0;
 
+  private sending = false;
+  private sdkBase = false;
+
   constructor(
     private client: CollabClient,
     private ui: UI,
+    private sync: StructureSync,
   ) {
     for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (e.isTrusted) this.lastInput = Date.now(); }, { capture: true, passive: true });
+    // A collaborator's change we just replayed is not ours to report (D75).
+    sync.onApplied = () => {
+      this.base = this.filtered();
+      this.candidate = null;
+    };
     client.on("status", (s) => {
       if (s === "live") this.base = snapshotProject();
     });
     client.on("op", (op, sid) => {
       if (op.k !== "struct.notice" || sid === client.sessionId) return;
+      // A notice replayed from the room's log (rejoining after a download) whose sender has since
+      // left or reconnected is old news (owner round 14: a stale "deleted object type" kept coming back).
+      if (!client.members.has(sid)) return;
       const who = client.members.get(sid)?.user.name ?? "A collaborator";
       const what = String((op as NoticeOp).what).slice(0, 300);
       // The host's app shares an updated copy automatically (project sharing); anyone else's
@@ -107,8 +120,14 @@ export class StructureWatch {
 
   private project: string | null = null;
 
+  /** The snapshot without what syncs live through the SDK (object types and families, D56). */
+  private filtered(): Set<string> {
+    const all = snapshotProject();
+    return getSdk() ? new Set([...all].filter((k) => !(k.startsWith("objectType\u0000") || k.startsWith("family\u0000")))) : all;
+  }
+
   private scan() {
-    if (!this.client.live) return;
+    if (!this.client.live || this.sending) return;
     // Another project opened (e.g. the host's copy replaced ours): new baseline, nothing to report
     // (owner round 8: "Bob deleted object type …" appeared while Bob's copy was being replaced).
     const pk = projectKey();
@@ -117,11 +136,20 @@ export class StructureWatch {
       this.base = null;
       this.candidate = null;
     }
-    // A new or renamed item shows a placeholder name while its inline name editor is open.
-    if (document.activeElement?.matches(SEL.treeEditInput)) return;
-    // Object types and families sync live through the SDK (D56): no notice for those.
-    const all = snapshotProject();
-    const snap = getSdk() ? new Set([...all].filter((k) => !(k.startsWith("objectType\u0000") || k.startsWith("family\u0000")))) : all;
+    // A new or renamed item shows a placeholder name while its inline name editor is open, and
+    // Construct may still be asking something (e.g. "add an event sheet too?").
+    if (document.activeElement?.matches(SEL.treeEditInput) || document.querySelector(SEL.openDialog)) return;
+    const snap = this.filtered();
+    // The bridge just appeared (the Collab object was added): object types leave the snapshot
+    // because they now sync live, which isn't anyone deleting them (owner round 14: "Alice deleted
+    // object type ConstructCollab" after adding it). Take the new state as the baseline.
+    const sdkNow = !!getSdk();
+    if (sdkNow !== this.sdkBase) {
+      this.sdkBase = sdkNow;
+      this.base = snap;
+      this.candidate = null;
+      return;
+    }
     // No project before (start page) or none now (closed): that's opening/closing a project, not a
     // structural edit, so just take the new state as the baseline.
     if (!this.base || this.base.size === 0 || snap.size === 0) {
@@ -140,11 +168,23 @@ export class StructureWatch {
       this.candidate = { key, snap };
       return;
     }
-    const what = describeChange(this.base, snap);
+    const before = this.base;
+    const what = describeChange(before, snap);
     this.base = snap;
     this.candidate = null;
     // Only report changes the local user made (recent input), not e.g. a project reload.
     if (!what || Date.now() - this.lastInput > 15_000) return;
+    // Everyone can take structure live (D75): send the changes themselves.
+    if (this.sync.live()) {
+      const added = [...snap].filter((k) => !before.has(k)).map(split);
+      const removed = [...before].filter((k) => !snap.has(k)).map(split);
+      this.sending = true;
+      quiet(this.sync.sendChanges(added, removed).finally(() => {
+        this.sending = false;
+        this.base = this.filtered();
+      }));
+      return;
+    }
     log("structure change:", what);
     this.client.submit({ k: "struct.notice", what });
   }

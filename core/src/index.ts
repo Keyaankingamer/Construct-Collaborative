@@ -16,6 +16,9 @@ import { UI } from "./ui/ui.js";
 import { EventSheetSync } from "./features/eventsheet.js";
 import { LayoutSync } from "./features/layout.js";
 import { ImageLocks } from "./features/images.js";
+import { StructureSync } from "./features/structureSync.js";
+import { InstanceExtrasSync } from "./features/instanceExtras.js";
+import { UndoGuard } from "./features/undoGuard.js";
 import { StructureWatch, snapshotProject } from "./features/structure.js";
 import { TypeSync } from "./features/typeSync.js";
 import { ProjectFileSync } from "./features/projectFiles.js";
@@ -92,7 +95,7 @@ async function main() {
     : devSettings();
 
   // "presync": answers sync-before-preview requests (others only wait for members who do)
-  const caps = () => [...health.caps(["presence", "events", ...(getSdk() ? (["layout", "images"] as const) : [])]), "presync"];
+  const caps = () => [...health.caps(["presence", "events", ...(getSdk() ? (["layout", "images"] as const) : [])]), "presync", ...(getSdk() ? ["structure", "extras"] : [])];
   const client = new CollabClient(transport, settings, { edition: getEdition, release: getRelease, caps });
   let room: RoomTarget | null = null;
   let joinGen = 0;
@@ -166,7 +169,11 @@ async function main() {
   const layout = new LayoutSync(client, ui);
   const images = new ImageLocks(client, ui);
   const types = new TypeSync(client, ui, images);
-  new StructureWatch(client, ui);
+  const structure = new StructureSync(client, ui);
+  every(2000, () => client.refreshCaps()); // e.g. the Collab object was just added: tell the room (D75)
+  new InstanceExtrasSync(client, layout);
+  new UndoGuard(client, ui);
+  new StructureWatch(client, ui, structure);
   new ProjectFileSync(client, ui, layout);
 
   // ---- the bridge addon (layout + image sync) ----

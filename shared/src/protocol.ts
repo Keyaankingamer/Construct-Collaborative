@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.4.3";
+export const CORE_VERSION = "0.4.4";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -139,6 +139,18 @@ export type InstanceOp =
   /** Host's full view of a layout, sent when copies differ (late join / drift, D17). */
   | { k: "inst.snapshot"; layout: string; insts: SnapshotInst[] };
 
+/** An instance's settings only the layout view could change (owner round 14, D77): its place in the
+ *  hierarchy (scene graph; instance references as gids), mesh, editor visibility, lock and its entry
+ *  in the instance tree, as Construct saves them. Absent fields are "none". */
+export interface InstanceExtras {
+  sceneGraph?: unknown;
+  mesh?: unknown;
+  folder?: unknown;
+  showing: boolean;
+  locked: boolean;
+}
+export type ExtrasOp = { k: "extras.set"; layout: string; gid: string; extras: InstanceExtras };
+
 export interface SnapshotInst {
   gid: string;
   objectType: string;
@@ -159,6 +171,15 @@ export type TypeOp =
 export interface ContainersOp { k: "type.containers"; containers: { members: string[]; selectMode: string }[] }
 
 export type NoticeOp = { k: "struct.notice"; what: string };
+
+/** Project items live (owner round 14, D75/D76): layouts, event sheets, timelines, flowcharts.
+ *  `data` is the item as Construct's own Project Bar Copy writes it (clipboard JSON); `json` a
+ *  timeline's or flowchart's contents as saved in the project, without one person's view fields. */
+export type ItemOp =
+  | { k: "item.add"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; name: string; data: string }
+  | { k: "item.rename"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; from: string; to: string }
+  | { k: "item.delete"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; name: string }
+  | { k: "item.content"; kind: "timeline" | "flowchart"; name: string; json: unknown };
 
 /** A properties-bar edit replayed on everyone's editor (D30): row = section title + label + nth
  *  occurrence; target = an instance (layout + gid) or, with gid null, the object type itself. */
@@ -250,7 +271,7 @@ export interface LayersOp {
   parents?: Record<string, string>;
 }
 
-export type Op = EventOp | InstanceOp | ImageOp | NoticeOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | FileOp | LayersOp | TypeOp | ContainersOp;
+export type Op = EventOp | InstanceOp | ExtrasOp | ImageOp | NoticeOp | ItemOp | PropsSetOp | IvarsOp | ComponentsOp | TilemapOp | FileOp | LayersOp | TypeOp | ContainersOp;
 
 export interface MemberState {
   sessionId: string;
@@ -266,6 +287,9 @@ export type ClientMsg =
   | { t: "presence"; patch: Presence }
   /** Change name/colour without leaving the room (the room keeps colours unique). */
   | { t: "profile"; name: string; color?: string }
+  /** What this copy can sync changed while in the room (e.g. the Construct Collab object was just
+   *  added to the project, D75): the room updates the member and tells everyone. */
+  | { t: "caps"; caps: string[] }
   | { t: "op"; clientOpId: string; baseSeq: number; op: Op }
   | { t: "lock.acquire"; key: string; ttlMs?: number }
   | { t: "lock.release"; key: string }
@@ -371,6 +395,8 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
     }
     case "presence":
       return m.patch && typeof m.patch === "object" ? (m as unknown as ClientMsg) : null;
+    case "caps":
+      return Array.isArray(m.caps) && m.caps.length <= 32 && m.caps.every((c) => str(c) && (c as string).length <= 32) ? (m as unknown as ClientMsg) : null;
     case "profile":
       return str(m.name) && (m.name as string).length <= 40 && (m.color === undefined || str(m.color)) ? (m as unknown as ClientMsg) : null;
     case "op": {

@@ -528,3 +528,23 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **Native `Uint8Array.fromBase64` / `toBase64` exist in WebView2 157.** The per-character fallbacks cost ~70 ms (decode) and ~30 ms (encode) per MB.
 - ✅ **Construct's "Download a copy" of an unchanged project differs only slightly:** a delta between two captures a minute apart was 15 KB of 58 MB.
 - 🧪 WKWebView (macOS) may refuse http://localhost from an https page; the code falls back to IPC.
+
+## Project items, timelines, flowcharts and instance internals (2026-11-23, owner round 14, r506.4)
+- ✅ **The editor SDK has nothing for layouts, event sheets, timelines, flowcharts, hierarchy or meshes.** Its IProject only covers object types, families, files and instances by UID.
+- ✅ **Project Bar context menus:** folders have Add <kind> / Add subfolder / Copy / Paste. Items have Open / Rename / Delete / Duplicate / Cut / Copy / Paste. "Add layout" asks whether to add an event sheet too (confirmMultipleDialog), then opens the inline name box.
+- ✅ **Copy and paste of Project Bar items:**
+  - A copy event on a selected layout, event sheet or flowchart returns Construct clipboard JSON synchronously, with types "layouts" (including instances and the object types and families they need), "event-sheets" and "flowcharts".
+  - Timelines only copy through the menu's Copy, which calls `navigator.clipboard.writeText` (type "timelines").
+  - Paste works as a paste event on the selected root folder, or the menu's Paste (`navigator.clipboard.readText`).
+  - Pasting an existing name makes "<name> 2"; it never replaces.
+- ✅ **Selection in the Project Bar** is the `selected` attribute on the item's `.tree-item-wrap`. The Timelines folder's "Eases" subfolder looks like an item; copying it gives type "transitions".
+- ✅ **Deleting a layout removes events that refer to it** (a "Go to layout" action disappeared). Timelines and flowcharts presumably behave the same.
+- ✅ **Every project item model has a serializer and a loader** (minified `zp` / `Fp` in r506.4).
+  - Timeline: the loader replaces the tracks and fires "timelinesetfromjson"; the saved keys include the view fields playheadTime, scale and showing*.
+  - Flowchart: the loader replaces the node list (`nodes`, `preset-nodes`, `sid`, `w`, `h`).
+  - Models live in the internal project's root folders (objects with `items()`), reached from `SDK.IObjectType.mji(type)` and its project accessor.
+- ✅ **An instance's saved form** has properties, tags, instanceVariables, behaviors, materialSurfaceType, `sceneGraphData` ({"parent-uid", uid, children:[{uid, flags}], flags, preview}), `instanceFolderItem` ({sid, expanded}), `mesh` ({cols, rows, points}), `showing`, `locked` and `world`.
+  - Its loader applies each part through a sub-method.
+  - Add-child, remove-child, lock and showing fire "objectinstanceaddchild", "objectinstanceremovechild", "objectinstancelockedchange" and "objectinstanceshowingchange".
+  - Loading the scene graph data of both instances recreates the same internal link.
+- ✅ **Free edition limits** apply to the unsigned test copies: one timeline. Going over shows #freeEditionLimitDialog, and the project can't be edited until it's back within the limits.

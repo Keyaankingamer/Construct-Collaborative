@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RoomCore, type Out } from "../src/room.js";
 import { CORE_VERSION, PROTOCOL_VERSION, type C3Edition, type ClientMsg, type Op } from "../src/protocol.js";
 
@@ -229,5 +229,34 @@ describe("RoomCore profile updates (colour/name in place)", () => {
     room.connect("A2");
     const w = msgs(room.handle("A2", hello("alice", "paid", { user: { id: "alice", name: "Alice", color: "#E5484D" } }), 0), "welcome")[0].msg as any;
     expect(w.you.color).toBe("#E5484D");
+  });
+});
+
+describe("RoomCore storage and capabilities (owner round 14)", () => {
+  it("makes room for a new blob by dropping versions nothing needs any more (D78)", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const room = new RoomCore({ blobLimitBytes: 100 });
+      join(room, "A");
+      const put = (hash: string) => room.handle("A", { t: "blob.put", hash, mime: "text/plain", data: "x".repeat(40) }, 0);
+      const file = (hash: string, id: string) =>
+        room.handle("A", { t: "op", clientOpId: id, baseSeq: 0, op: { k: "file.put", kind: "script", name: "main.js", path: "scripts/main.js", hash, size: 40, mime: "text/plain" } as Op }, 0);
+      put("h1"); file("h1", "1");
+      put("h2"); file("h2", "2"); // a newer version of the same script: h1 is unreferenced now
+      expect(msgs(put("h3"), "notice")).toHaveLength(1); // full, and h1 is too recent to drop
+      vi.setSystemTime(11 * 60_000);
+      expect(msgs(put("h3"), "notice")).toHaveLength(0);
+      const get = (hash: string) => room.handle("A", { t: "blob.get", hash }, 0)[0].msg.t;
+      expect([get("h1"), get("h2"), get("h3")]).toEqual(["blob.missing", "blob", "blob"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("updates a member's capabilities while in the room (D75)", () => {
+    const room = new RoomCore();
+    join(room, "A");
+    const out = room.handle("A", { t: "caps", caps: ["layout", "structure"] }, 0);
+    expect((msgs(out, "member")[0].msg as any).member.client.caps).toEqual(["layout", "structure"]);
   });
 });

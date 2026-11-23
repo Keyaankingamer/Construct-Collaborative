@@ -750,6 +750,11 @@ export class LayoutSync {
   /** gid → when its create first waited for its object type */
   private typeWait = new Map<string, number>();
 
+  /** UIDs of the instances on the open layout, as of the last scan (instance extras, D77). */
+  activeUids(): number[] {
+    return [...this.raw.keys()];
+  }
+
   /** Instance id ↔ local UID (props replay, D30). */
   gidOf(uid: number): string {
     return this.tracker.gidOf(uid);

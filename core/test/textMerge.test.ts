@@ -35,4 +35,14 @@ describe("merge3 (script files)", () => {
     const theirs = base.replace("return 2;", "return 22;");
     expect(merge3(base, mine, theirs)).toBe(mine.replace("return 2;", "return 22;"));
   });
+  it("merges two edits in different places on the same line (owner round 14)", () => {
+    const b = ["let a = 1, b = 2;", "go();"].join("\n");
+    expect(merge3(b, b.replace("a = 1", "a = 10"), b.replace("b = 2", "b = 20"))).toBe(b.replace("a = 1", "a = 10").replace("b = 2", "b = 20"));
+  });
+  it("merges a line edit with a same-line edit next to an inserted line", () => {
+    const b = ["x = 1;", "y = 2;"].join("\n");
+    const mine = ["x = 1; // one", "y = 2;"].join("\n");
+    const theirs = ["x = 100;", "y = 2;", "z = 3;"].join("\n");
+    expect(merge3(b, mine, theirs)).toBe(["x = 100; // one", "y = 2;", "z = 3;"].join("\n"));
+  });
 });
