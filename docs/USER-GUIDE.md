@@ -47,6 +47,9 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.4.7:**
+- **Fixed:** adding an Array (and some other objects) or a family no longer shows collaborators a "couldn't be applied" banner.
+
 **0.4.6:**
 - **Also syncs now:** custom eases (Timelines → Eases), 3D models, folders inside Scripts, Sounds, Music and the other file folders, and a file's own settings (like a script's Purpose).
 - **Files** up to 200 MB sync live (was 25 MB).

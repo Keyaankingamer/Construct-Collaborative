@@ -576,3 +576,9 @@ Supersedes the "assumed / unverified" items of the section above.
 - ✅ **"Bundle addons"** (Project properties → Editor) is paid-only. On the Free Edition the click shows #freeEditionLimitDialog but leaves the setting on in a shared copy, and other free editors then refuse to open that copy.
 - ✅ **`self.lang(key)`** returns the editor's UI strings in its language. common.copy / common.paste / common.rename / common.delete; ui.bars.project.menu.layoutFolderItem.add-subfolder.
 - ✅ **A script's properties:** Script properties → Name, Purpose (none / main / imports-for-events).
+
+## Release regression (2026-11-23, r506.4)
+- ✅ **Project Bar icons are sprite-sheet slices:** each `ui-icon` has an inline background (a blob: sheet URL plus a position). Addon objects use their own sheet, so a position alone isn't unique. Array's icon is at the folder icon's place (-64.8px 0px) in another sheet. Folders, empty or not, share the Layouts root's sheet and place.
+- ✅ **A family's Project Bar item has its member object types as children**, like a folder, but with the class `family`.
+- ✅ **Free Edition:** custom eases count toward the one-timeline limit. A copy over the limit shows #freeEditionLimitDialog and can't be changed.
+- ✅ **Clicking an already-selected Project Bar item** opens its rename box (`input.tree-edit-text`).

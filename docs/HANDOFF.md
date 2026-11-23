@@ -46,6 +46,13 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Release regression (2026-11-23, 0.4.7).** Owner: "Test first". Every two-copy suite was rerun on the release build (`npm run app:build`, installed exe):
+- ✅ structure (add, rename, delete), folders (7 steps), instance extras (lock, hide, hierarchy, mesh), custom ease and its curve, script Purpose, a 30 MB file, a 3D model, Array (instance, UID, Width), UID alignment, families (behavior, variables, inherited values, set-aside change), events (paste, selection kept), download re-sync (~3 s, unchanged copy ~3 s), host close (the guest's copy closed, with the message). No crash dialogs.
+- **Two bugs found and fixed:**
+  1. A **family was taken for a Project Bar folder** (its members are its children), so the watcher sent folder adds and moves for it.
+  2. **Some addon objects were taken for folders.** An Array's icon sits in another sprite sheet at the same place as the folder icon, so inserting an Array sent "add folder Array" and guests got a yellow banner. Icons now compare the sheet and the place.
+- Test artifacts, not bugs: an ease counts as a timeline, so a Free Edition copy with an ease and a timeline hits the free limit and can't be changed. Clicking an already-selected Project Bar item opens its rename box, which correctly holds incoming changes while it's open.
+
 **Audit gaps fixed (2026-11-23, 0.4.6).** Owner: "Fix the gaps". Verified with two copies unless noted:
 1. **Custom eases** sync: added (pasted straight into Eases) and their curves (D76's loader, ease kind). ✅
 2. **3D models** sync as Project Bar items (Copy gives type "models3d" with the whole model; the SDK can't read or add them). ✅
@@ -396,7 +403,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 14 (0.4.4): structure by anyone (D75), timeline/flowchart contents (D76), instance hierarchy/mesh/lock/visibility (D77), room storage (D78), same-line script merges, undo guard (D79). Verified with two copies.
 - [x] Owner round 15 (0.4.5): Project Bar folders (D80), verified with two copies.
 - [x] Audit gaps (0.4.6, D81): eases, 3D models, file folders, file settings, 200 MB files, plugin properties off-layout and objects with no layout instances, same UIDs, addon bundling, localized Project Bar menus. Verified with two copies except file folders and addon bundling (paid-only).
-- [ ] Owner retest of 0.4.6 (audit gaps, round 15, round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] Release regression of 0.4.7 (all two-copy suites on the release build; family-as-folder and Array-as-folder fixed).
+- [ ] Owner retest of 0.4.7 (audit gaps, round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Folders too since 0.4.5 (D80).
 - [ ] Known limits:
   - two people changing the same characters of a script: the receiver keeps theirs, with a message (different places on one line merge since 0.4.4);
@@ -528,6 +536,15 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-23 · Release regression (Claude Opus 5.5), v0.4.7
+- **Owner:** "Test first".
+- **Ran every two-copy suite on the release build:** structure, folders, instance extras, ease/Purpose/30 MB, 3D model, Array/UID, family, events, download re-sync, host close. All pass.
+- **Fixed:**
+  - families taken for folders (`isFolder`: a family whose children are object types is an item; `under()` lists only the kind's items);
+  - addon objects whose icon is at the folder icon's place in another sheet (`iconPos` now compares the sheet too).
+- **Tests:** 156 TS and 4 Rust tests, lint, typecheck.
+- **Next:** the owner's two-PC test, then publishing.
 
 ### 2026-11-23 · Audit gaps (Claude Opus 5.5), v0.4.6
 - **Owner:** "Fix the gaps".

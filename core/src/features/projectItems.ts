@@ -26,7 +26,12 @@ export const FOLDER_KINDS: FolderKind[] = [...ITEM_KINDS, "objectType", "family"
 
 const nameOf = (it: Element) => it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim() ?? "";
 const isRoot = (it: Element) => !!it.parentElement?.parentElement?.matches(SEL.tree);
-const iconPos = (it: Element) => (it.querySelector(`:scope > ${SEL.treeItemWrap} > ui-icon`) as HTMLElement | null)?.style.backgroundPosition ?? "";
+/** Which icon an item shows: its sprite sheet and the place in it. Both count: addon icons
+ *  (e.g. Array's) come from another sheet at the same place as the folder icon (live test r506.4). */
+const iconPos = (it: Element) => {
+  const s = (it.querySelector(`:scope > ${SEL.treeItemWrap} > ui-icon`) as HTMLElement | null)?.style;
+  return s?.backgroundPosition ? `${s.backgroundImage} ${s.backgroundPosition}` : "";
+};
 
 /** The root folders, in Project Bar order. */
 function roots(): Element[] {
@@ -44,14 +49,22 @@ export function rootFolder(kind: FolderKind): Element | null {
 /** Everything under a kind's root folder (items and subfolders, at any depth). */
 function under(kind: FolderKind): Element[] {
   const c = rootFolder(kind)?.nextElementSibling;
-  return c?.matches(SEL.treeChildren) ? [...c.querySelectorAll(SEL.treeItem)] : [];
+  if (!c?.matches(SEL.treeChildren)) return [];
+  const all = [...c.querySelectorAll(SEL.treeItem)];
+  // Item kinds carry their kind as a class; anything else in there (a family's member object types,
+  // listed under it) isn't this kind's. File items have no class.
+  return (FILE_ORDER as readonly string[]).includes(kind) ? all : all.filter((it) => it.classList.contains(kind));
 }
 
 /** A folder (root, subfolder, or the Timelines bar's "Eases"). One with contents has the folder
  *  class; an empty one looks like an item except for its icon, which is the same folder icon as the
  *  Layouts root's (verified r506.4: every folder shares it, every item kind has its own). */
 export function isFolder(it: Element): boolean {
-  if (isRoot(it) || it.classList.contains(SEL.treeParentClass)) return true;
+  if (isRoot(it)) return true;
+  // A family lists its member object types under it, like a folder's contents: still a family.
+  const kids = it.nextElementSibling;
+  if (it.classList.contains("family") && kids?.matches(SEL.treeChildren) && kids.querySelector(`:scope > ${SEL.treeItem}.objectType`)) return false;
+  if (it.classList.contains(SEL.treeParentClass)) return true;
   const ref = rootFolder("layout");
   return !!ref && iconPos(it) !== "" && iconPos(it) === iconPos(ref);
 }
