@@ -47,13 +47,14 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 ## Things to know
 **Object settings (0.3.4):** an object's settings sync live: its layer, tags, instance variables (adding, renaming, deleting, and each instance's values), behaviors and effects (adding and removing), and their settings. While someone edits an object's settings, the properties bar is locked in their colour for everyone else (you can still move the object). Changes apply invisibly in a moment; if one can't be applied, a yellow banner offers **Retry**. Deleting an object deletes it for everyone.
 
+**0.4.5:** Project Bar folders sync. Adding, renaming and deleting folders, and dragging layouts, event sheets, timelines, flowcharts, object types or families between them, reaches everyone. Something new made inside a folder appears in the same folder for everyone. (Subfolders need a paid Construct plan.)
+
 **0.4.4:** everything syncs live now.
 - **Project structure:** anyone can add, rename or delete layouts, event sheets, timelines and flowcharts. Everyone gets the change, with its contents, without re-downloading the project.
 - **Timelines and flowcharts:** edits reach everyone. You keep your own playhead and zoom. A flowchart you have open updates when you close its tab.
 - **Objects:** hierarchy (parent and child), meshes, lock and "visible in editor" sync.
 - **Scripts:** two people editing the same line in different places both keep their edits.
 - **Undo:** if the last change on your screen was a collaborator's, Ctrl+Z (Cmd+Z on a Mac) first tells you it would undo their change for everyone; press it again to undo anyway.
-- **Not synced:** which folder something is in. New items land in their kind's main folder.
 
 **0.4.3:**
 - **Closing together:** when the host closes the project, it closes for everyone in the room.

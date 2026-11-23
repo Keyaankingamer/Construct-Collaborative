@@ -46,6 +46,8 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
+**Owner round 15 (2026-11-23, 0.4.5): Project Bar folders sync.** Folders added, renamed and deleted, and items moved between folders, for layouts, event sheets, timelines, flowcharts, object types and families (D80). A new item made inside a folder lands in the same folder for everyone. Verified with two copies, both directions: folder add, drag into a folder, folder rename (contents follow), a layout added inside a folder by the guest, drag back to the root, a Timelines subfolder, folder delete.
+
 **Owner round 14 (2026-11-23, 0.4.4): everything that wasn't synced, synced.** Owner: "everything that's not synced we can sync!" Verified with two copies, both directions:
 - **Project structure, by anyone (D75):** layouts, event sheets, timelines and flowcharts added (with their contents), renamed and deleted reach everyone. This goes through the Project Bar's own Copy / Paste / Rename / Delete, answered in memory (the clipboard is never touched). The host no longer re-shares the whole project for these.
 - **Timeline and flowchart contents (D76):** edits are loaded into the existing item through Construct's own loader, so events that refer to it are kept. Each person keeps their own playhead and zoom. A flowchart that's open here updates when its tab is closed.
@@ -281,6 +283,7 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D77 | **Instance hierarchy, mesh, lock, visibility, instance-tree entry through the instance model.** The instance serializer writes `sceneGraphData` (UIDs), `mesh`, `instanceFolderItem`, `showing`, `locked`; the loader's own sub-methods apply each. They are found by regexes over the loader's source anchored on those keys, plus the setters' event names (`objectinstanceremovechild` etc.). `extras.set` ops; UIDs in scene graph data travel as gids. Polled every 600 ms after recent input on the open layout. Verified: lock, hide, link, 3x4 mesh, unlink and unlock both ways, same internal links | Owner round 14 | Clicking the layout view (crashes Construct) |
 | D78 | **Room blob eviction.** When a blob doesn't fit, unreferenced blobs older than 10 minutes go, oldest first; kept: each object type's latest images and each project file's latest version | Script versions filled the room's 256 MB | Refusing new blobs |
 | D79 | **Undo guard.** If the newest change here came from someone else, the first Ctrl/Cmd+Z only explains (it would revert their change for everyone); a second press within 4 s undoes. The key hook is registered when the core loads, before Construct's | Owner round 14 ("undo after a collaborator's change") | Reordering Construct's undo history (not reachable) |
+| D80 | **Project Bar folders.** Sender: StructureSync snapshots each kind's folder paths and every item's folder (DOM: a folder's contents follow it as a sibling container; a folder, even an empty one, has the Layouts root's icon, while each item kind has its own; verified r506.4). After two equal polls and recent input it sends `item.folderRename` (one gone and one new beside it, with descendants rewritten), `item.folderAdd` (shallow first), `item.move` (a new item inside a folder counts as a move, since others paste it into the root), and `item.folderDelete` (deep first). Receiver: folder add via the folder's "Add subfolder" menu and the name box; if Construct shows the Free Edition notice (subfolders need a paid plan), a folder paste (layouts, event sheets, timelines, flowcharts; object types and families don't paste folders). Rename and delete via the menus (an empty folder deletes without asking). Moves are a synthetic pointer drag in the Project Bar, never outside it. A move whose item hasn't arrived waits up to 20 s outside the queue. Empty folders are no longer mistaken for items | Owner: "Sync folders too" | Construct's folder model internals (the UI routes work and survive updates better) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -354,8 +357,9 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 12 (0.4.2): family behaviors / effects / instance variables and their values, set-aside failed changes (D69, D70), paste wait for fast event edits (D71), Instances Bar reopen, property discovery retry. Verified with two copies.
 - [x] Owner round 13 (0.4.3): close for everyone (D72), faster downloads with cache and delta (D73), big-image connection drops (D74). Verified with two copies (address and invite code).
 - [x] Owner round 14 (0.4.4): structure by anyone (D75), timeline/flowchart contents (D76), instance hierarchy/mesh/lock/visibility (D77), room storage (D78), same-line script merges, undo guard (D79). Verified with two copies.
-- [ ] Owner retest of 0.4.4 (round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
-- [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Still not synced: which **folder** an item is in (new items land in their kind's root folder) and moving items between folders.
+- [x] Owner round 15 (0.4.5): Project Bar folders (D80), verified with two copies.
+- [ ] Owner retest of 0.4.5 (round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
+- [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Folders too since 0.4.5 (D80).
 - [ ] Known limits:
   - two people changing the same characters of a script: the receiver keeps theirs, with a message (different places on one line merge since 0.4.4);
   - each sent script version is a room blob; since 0.4.4 old ones are dropped when the 256 MB room limit is reached (D78);
@@ -486,6 +490,26 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-11-23 · Owner round 15 (Claude Opus 5.5), v0.4.5: folders
+- **Owner:** "Sync folders too".
+- **Found (r506.4):**
+  - "Add subfolder" is a paid feature: the free test copies get #freeEditionLimitDialog;
+  - a folder paste ({type, items: [], folders: [{name}]}) still makes one for layouts, event sheets, timelines and flowcharts (not object types or families);
+  - Rename and Delete work on folders (an empty one deletes without asking);
+  - real and synthetic pointer drags in the Project Bar both move items into folders;
+  - empty folders are told apart from items by their icon.
+- **Built:** `projectItems.ts` folder helpers (`isFolder`, `folderPathOf`, `findFolder`, `folderSnapshot`, `addFolder`, `renameFolder`, `deleteFolder`, `moveItem`), the StructureSync folder poll and replays, item snapshots skipping folders.
+- **Verified with two copies** (`verify-folders.sh`, scratchpad), each step identical on both:
+  - folder add; drag in; rename with contents;
+  - the guest adds a layout inside a folder (it arrives in the same folder);
+  - drag back to the root;
+  - a Timelines subfolder with a timeline dragged in and out;
+  - folder delete.
+  - First run found the "new item inside a folder" race (the move arrived before the item); moves now wait for their item.
+  - The structure suite (round 14) still passes.
+- **Tests:** 156 tests, lint, typecheck.
+- **Not verified:** "Add subfolder" through the menu itself (paid accounts only; the free copies used the paste fallback). Object-type and family folders (the menu route only, so paid accounts).
 
 ### 2026-11-23 · Owner round 14 (Claude Opus 5.5), v0.4.4: everything synced
 - **Owner:** "Then everything that's not synced we can sync!"

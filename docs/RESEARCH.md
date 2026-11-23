@@ -548,3 +548,13 @@ Supersedes the "assumed / unverified" items of the section above.
   - Add-child, remove-child, lock and showing fire "objectinstanceaddchild", "objectinstanceremovechild", "objectinstancelockedchange" and "objectinstanceshowingchange".
   - Loading the scene graph data of both instances recreates the same internal link.
 - ✅ **Free edition limits** apply to the unsigned test copies: one timeline. Going over shows #freeEditionLimitDialog, and the project can't be edited until it's back within the limits.
+
+## Project Bar folders (2026-11-23, owner round 15, r506.4)
+- ✅ **"Add subfolder" needs a paid plan.** The Free Edition shows #freeEditionLimitDialog ("Not available in the Free Edition").
+- ✅ **Pasting {"is-c3-clipboard-data":true, type, items:[], folders:[{name, items:[], subfolders:[]}]} into a selected folder** creates the folder, even on the free tier. This works for the types "layouts" (with families: [] and "object-types": []), "event-sheets", "timelines" and "flowcharts". Object types and families refuse it ("Some items were not pasted").
+- ✅ **Rename and Delete in a folder's context menu work.** Deleting an empty folder doesn't ask.
+- ✅ **Dragging an item onto a folder in the Project Bar moves it into the folder**, both with real input and with a synthetic pointerdown / pointermove / pointerup sequence. Dragging onto the root folder moves it back.
+- ✅ **DOM:**
+  - A folder's contents follow it as a sibling ui-treeitem-children.
+  - A folder with contents has the class parentItem; an empty folder doesn't.
+  - Every folder (root folders except Families and Icons & screenshots, subfolders, and the Timelines' "Eases") shows the same sprite position for its icon; each item kind has its own.

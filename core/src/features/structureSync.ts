@@ -10,14 +10,14 @@ import { drivingEditor, every, isShown, log, quiet, sleep } from "../dom.js";
 import { getSdk } from "../sdk.js";
 import { projectKey } from "../editor.js";
 import { ReplayQueue } from "./replayQueue.js";
-import { ITEM_KINDS, copyItem, deleteItem, findItem, itemNames, pasteItem, renameItem, type ItemKind } from "./projectItems.js";
+import { FOLDER_KINDS, ITEM_KINDS, addFolder, copyItem, deleteFolder, deleteItem, findItem, folderSnapshot, itemNames, moveItem, pasteItem, renameFolder, renameItem, type FolderKind, type ItemKind } from "./projectItems.js";
 import { contentOf, load, models, save, VIEW_KEYS, type ContentKind } from "./itemModels.js";
 
 const CONTENT_KINDS: ContentKind[] = ["timeline", "flowchart"];
 const key = (kind: string, name: string) => `${kind}\u0000${name}`;
 
 export class StructureSync {
-  private queue = new ReplayQueue<{ op: ItemOp; who: string }>(4, 800);
+  private queue = new ReplayQueue<{ op: ItemOp; who: string; tries?: number }>(4, 800);
   private running = false;
   private lastInput = 0;
   /** Contents as last shared or applied, per timeline / flowchart (stable JSON). */
@@ -47,6 +47,7 @@ export class StructureSync {
     });
     every(200, () => quiet(this.flush()));
     every(1000, () => this.pollContents());
+    every(1000, () => this.pollFolders());
   }
 
   /** Everyone here can sync structure live (else the host's project copy carries it, D23). */
@@ -139,6 +140,68 @@ export class StructureSync {
     }
   }
 
+  // ------------------------------------------------------------------ folders (D80)
+  private folderBase = new Map<FolderKind, { folders: Set<string>; placement: Map<string, string> }>();
+  private folderCandidate = "";
+  private folderProject: string | null = null;
+
+  private snapFolders() {
+    return new Map(FOLDER_KINDS.map((k) => [k, folderSnapshot(k)] as const));
+  }
+  private rebaseFolders() {
+    this.folderBase = this.snapFolders();
+    this.folderCandidate = "";
+  }
+
+  /** Folders added, renamed or deleted and items moved between folders by the local user. */
+  private pollFolders() {
+    if (!this.client.live || !this.live() || this.running || this.queue.items.length) return;
+    if (document.activeElement?.matches?.(SEL.treeEditInput) || document.querySelector(SEL.openDialog)) return; // naming, or Construct asking
+    const pk = projectKey();
+    const now = this.snapFolders();
+    if (pk !== this.folderProject || !this.folderBase.size) {
+      this.folderProject = pk;
+      this.folderBase = now;
+      return;
+    }
+    const keyOf = (m: Map<FolderKind, { folders: Set<string>; placement: Map<string, string> }>) =>
+      JSON.stringify([...m].map(([k, v]) => [k, [...v.folders].sort(), [...v.placement].sort()]));
+    const nowKey = keyOf(now);
+    if (nowKey === keyOf(this.folderBase)) return void (this.folderCandidate = "");
+    if (this.folderCandidate !== nowKey) return void (this.folderCandidate = nowKey); // stable for two polls
+    this.folderCandidate = "";
+    const base = this.folderBase;
+    this.folderBase = now;
+    if (performance.now() - this.lastInput > 15_000) return; // not the user's doing (a project reload)
+    const depth = (p: string) => p.split("/").length;
+    const dir = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+    for (const kind of FOLDER_KINDS) {
+      const b = base.get(kind)!, n = now.get(kind)!;
+      const before = new Set(b.folders);
+      const placement = new Map(b.placement);
+      let added = [...n.folders].filter((p) => !before.has(p));
+      let removed = [...before].filter((p) => !n.folders.has(p));
+      // a folder renamed: one gone and one new beside it (its contents' paths change with it)
+      for (const r of [...removed].sort((x, y) => depth(x) - depth(y))) {
+        if (!removed.includes(r)) continue;
+        const cands = added.filter((a) => dir(a) === dir(r) && depth(a) === depth(r));
+        if (cands.length !== 1 || removed.filter((x) => dir(x) === dir(r) && depth(x) === depth(r)).length !== 1) continue;
+        const to = cands[0];
+        this.client.submit({ k: "item.folderRename", kind, from: r, to });
+        const moved = (p: string) => (p === r ? to : p.startsWith(r + "/") ? to + p.slice(r.length) : p);
+        for (const p of [...before]) { before.delete(p); before.add(moved(p)); }
+        for (const [name, p] of placement) placement.set(name, moved(p));
+        added = [...n.folders].filter((p) => !before.has(p));
+        removed = [...before].filter((p) => !n.folders.has(p));
+      }
+      for (const p of added.sort((x, y) => depth(x) - depth(y))) this.client.submit({ k: "item.folderAdd", kind, path: p });
+      // items moved (a new item lands in the root on the others' side, so a new one inside a folder is a move too)
+      for (const [name, p] of n.placement) if ((placement.get(name) ?? "") !== p) this.client.submit({ k: "item.move", kind, name, folder: p });
+      for (const p of removed.sort((x, y) => depth(y) - depth(x))) this.client.submit({ k: "item.folderDelete", kind, path: p });
+      if (added.length || removed.length) log("folders", kind, { added, removed });
+    }
+  }
+
   // ------------------------------------------------------------------ receiver
   private busy(): boolean {
     if (performance.now() - this.lastInput < 400) return true;
@@ -153,9 +216,9 @@ export class StructureSync {
     this.running = true;
     drivingEditor.active = true;
     try {
-      await this.queue.drain(async ({ op, who }) => {
+      await this.queue.drain(async ({ op, who, tries }) => {
         if (this.busy()) return "wait";
-        const ok = await this.apply(op, who);
+        const ok = await this.apply(op, who, tries);
         if (ok === "wait") return "wait";
         if (!ok) console.warn("[CC] structure change did not apply", op);
         return ok ? "applied" : "failed";
@@ -163,6 +226,7 @@ export class StructureSync {
     } finally {
       this.running = false;
       drivingEditor.active = false;
+      this.rebaseFolders(); // what we just replayed is not ours to send
       this.onApplied();
       this.renderFailed();
     }
@@ -170,11 +234,24 @@ export class StructureSync {
 
   private renderFailed() {
     const f = this.queue.failed;
-    this.ui.banner("struct-failed", f.length ? `${f[0].who}'s change to the project's ${label(f[0].op.kind)} "${"name" in f[0].op ? f[0].op.name : f[0].op.from}" couldn't be applied here${f.length > 1 ? ` (and ${f.length - 1} more)` : ""}.` : null, "#FFC53D",
+    const what = (op: ItemOp) => ("name" in op ? op.name : "path" in op ? op.path : op.from);
+    this.ui.banner("struct-failed", f.length ? `${f[0].who}'s change to the project's ${label(f[0].op.kind)} "${what(f[0].op)}" couldn't be applied here${f.length > 1 ? ` (and ${f.length - 1} more)` : ""}.` : null, "#FFC53D",
       f.length ? { label: "Retry", run: () => { this.queue.retry(); quiet(this.flush()); } } : undefined);
   }
 
-  private async apply(op: ItemOp, who: string): Promise<boolean | "wait"> {
+  private async apply(op: ItemOp, who: string, tries = 0): Promise<boolean | "wait"> {
+    // Project Bar folders (D80)
+    if (op.k === "item.folderAdd") return addFolder(op.kind, op.path);
+    if (op.k === "item.folderRename") return renameFolder(op.kind, op.from, op.to);
+    if (op.k === "item.folderDelete") return deleteFolder(op.kind, op.path);
+    if (op.k === "item.move") {
+      const r = await moveItem(op.kind, op.name, op.folder);
+      if (r !== "missing") return r;
+      // The item itself hasn't arrived yet (its add, or a new object type, is still on its way):
+      // set the move aside until the item exists (up to 20 s) rather than holding up the queue.
+      if (tries === 0) this.waitingMoves.push({ op, who, until: performance.now() + 20_000 });
+      return true;
+    }
     const kind = op.kind as ItemKind;
     if (op.k === "item.add") {
       if (findItem(kind, op.name)) return true; // already here (e.g. both made it)
@@ -218,7 +295,15 @@ export class StructureSync {
     return true;
   }
 
+  /** Moves whose item hadn't arrived: back in the queue once it has. */
+  private waitingMoves: { op: Extract<ItemOp, { k: "item.move" }>; who: string; until: number }[] = [];
+
   private applyParked() {
+    const now = performance.now();
+    this.waitingMoves = this.waitingMoves.filter((w) => {
+      if (findItem(w.op.kind, w.op.name)) { this.queue.push({ op: w.op, who: w.who, tries: 1 }); return false; }
+      return now < w.until;
+    });
     for (const [k, p] of [...this.parked]) {
       if (flowchartOpen(p.op.name) || this.running) continue;
       this.parked.delete(k);
@@ -235,6 +320,7 @@ export class StructureSync {
   /** A different project opened: nothing pending applies to it. */
   reset() {
     this.queue.clear();
+    this.waitingMoves = [];
     this.parked.clear();
     this.contents.clear();
     this.candidates.clear();

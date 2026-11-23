@@ -22,6 +22,7 @@ export const SEL = {
   confirmDialog: "dialog#confirmDialog",
   confirmCancel: "button.cancelConfirmButton",
   confirmOk: "button.confirmButton",
+  freeEditionDialog: "dialog#freeEditionLimitDialog", // "Not available in the Free Edition" (e.g. Add subfolder), r506.4
   progressDialog: "dialog#progressDialog[open]", // "Opening..." while a project loads (r506.4)
   // Tilemap bar (r506.4). It shares a tab group with the Layers bar and is only in the DOM while its
   // tab is active; the tab and the pane caption read "Tilemap: <Type> UID <n>" for the selected tilemap.

@@ -10,6 +10,7 @@ import { getSdk } from "../sdk.js";
 import { projectKey } from "../editor.js";
 import type { UI } from "../ui/ui.js";
 import type { StructureSync } from "./structureSync.js";
+import { isFolder } from "./projectItems.js";
 
 const KIND_LABEL: Record<string, string> = {
   layout: "layout",
@@ -27,9 +28,7 @@ export function snapshotProject(): Set<string> {
   if (!bar) return out;
   for (const kind of SEL.treeStructKinds) {
     for (const it of bar.querySelectorAll(`${SEL.treeItem}.${kind}`)) {
-      if (it.classList.contains(SEL.treeParentClass)) continue;
-      // Root folders ("Layouts", "Object types", …): ui-tree > ui-treeitem-children > ui-treeitem (verified r506.4)
-      if (it.parentElement?.parentElement?.matches(SEL.tree)) continue;
+      if (isFolder(it)) continue; // root folders, subfolders (empty ones too, D80)
       const name = it.querySelector(`:scope > ${SEL.treeItemWrap} ${SEL.treeItemName}`)?.textContent?.trim();
       if (name) out.add(`${kind}\u0000${name}`);
     }

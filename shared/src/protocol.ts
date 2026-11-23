@@ -3,7 +3,7 @@
 import type { SheetDigest } from "./digest.js";
 
 export const PROTOCOL_VERSION = 1;
-export const CORE_VERSION = "0.4.4";
+export const CORE_VERSION = "0.4.5";
 export const DEFAULT_MAX_MEMBERS = 5;
 export const DEFAULT_PORT = 47800;
 
@@ -179,7 +179,13 @@ export type ItemOp =
   | { k: "item.add"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; name: string; data: string }
   | { k: "item.rename"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; from: string; to: string }
   | { k: "item.delete"; kind: "layout" | "eventSheet" | "timeline" | "flowchart"; name: string }
-  | { k: "item.content"; kind: "timeline" | "flowchart"; name: string; json: unknown };
+  | { k: "item.content"; kind: "timeline" | "flowchart"; name: string; json: unknown }
+  /** Project Bar folders (D80); paths below the kind's root folder, "/"-separated ("" = the root). */
+  | { k: "item.folderAdd"; kind: FolderKind; path: string }
+  | { k: "item.folderRename"; kind: FolderKind; from: string; to: string }
+  | { k: "item.folderDelete"; kind: FolderKind; path: string }
+  | { k: "item.move"; kind: FolderKind; name: string; folder: string };
+export type FolderKind = "layout" | "eventSheet" | "timeline" | "flowchart" | "objectType" | "family";
 
 /** A properties-bar edit replayed on everyone's editor (D30): row = section title + label + nth
  *  occurrence; target = an instance (layout + gid) or, with gid null, the object type itself. */
