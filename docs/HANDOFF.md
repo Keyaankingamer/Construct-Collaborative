@@ -42,7 +42,7 @@ It's built from (see **D20**, which supersedes the extension/exe setup of D2, D8
 | Connecting (owner round 11) | ✅ Four ways, no accounts: **invite code** (direct WebRTC, found through public Nostr relays, D65), **manual codes** (same, swapped by hand), **address** (LAN/VPN, plus **UPnP** router opening, D66), **Rooms on your network** (D67). Verified live on one PC: invite and manual codes, project download, sync speed equal to addresses, LAN list. ⬜ across two networks; ⬜ UPnP mapping (this network's router has no UPnP) |
 | Owner test round 1 (2026-11-18) | Fixed: **layout sync never sent anything** when the project contained a single-global object, e.g. our own Construct Collab object (`GetAllInstances` throws; now skipped, and layout-loop errors are no longer silent); selection boxes now use the zoom readout exactly; preview robustness (only waits for members that answer, says so if no preview opened); chosen colour clashes explained; presence dots only for the doc people are in. Added D23 project sharing, D24, D25. All verified with two app copies |
 | Owner test round 2 (2026-11-18) | Fixed and previously verified: colour changes, exact selection boxes, settings lock, plugin properties, in-place event variable/group edits, resync freezes and big-sheet lag. Its open settings question is superseded by D30-D33; behavior/effect add/remove and tilemaps remain open. |
-| Current phase | **Owner testing** of the app (§7 "Next session" is the test checklist) |
+| Current phase | **First public release (0.4.7, Windows only)** prepared 2026-12-04 (D82). Then the owner's two-PC test (§7 "Next session" is the test checklist) |
 
 Legend: ⬜ not started · 🟨 in progress · ✅ done · ❌ blocked/abandoned (say why)
 
@@ -328,6 +328,7 @@ Decisions D40–D42. 123 tests, lint and typecheck pass. Installer: `dist/Constr
 | D79 | **Undo guard.** If the newest change here came from someone else, the first Ctrl/Cmd+Z only explains (it would revert their change for everyone); a second press within 4 s undoes. The key hook is registered when the core loads, before Construct's | Owner round 14 ("undo after a collaborator's change") | Reordering Construct's undo history (not reachable) |
 | D80 | **Project Bar folders.** Sender: StructureSync snapshots each kind's folder paths and every item's folder (DOM: a folder's contents follow it as a sibling container; a folder, even an empty one, has the Layouts root's icon, while each item kind has its own; verified r506.4). After two equal polls and recent input it sends `item.folderRename` (one gone and one new beside it, with descendants rewritten), `item.folderAdd` (shallow first), `item.move` (a new item inside a folder counts as a move, since others paste it into the root), and `item.folderDelete` (deep first). Receiver: folder add via the folder's "Add subfolder" menu and the name box; if Construct shows the Free Edition notice (subfolders need a paid plan), a folder paste (layouts, event sheets, timelines, flowcharts; object types and families don't paste folders). Rename and delete via the menus (an empty folder deletes without asking). Moves are a synthetic pointer drag in the Project Bar, never outside it. A move whose item hasn't arrived waits up to 20 s outside the queue. Empty folders are no longer mistaken for items | Owner: "Sync folders too" | Construct's folder model internals (the UI routes work and survive updates better) |
 | D81 | **Audit gaps (0.4.6).** Eases as a content kind ("transitionKeyframes" anchors); `item.add` carries the sender's folder and pastes straight into it. 3D models are an item kind (Project Bar Copy/Paste, "models3d"). File-kind folders in D80, with roots found by order. A "file" settings scope (`layout` = file name, `layer` = kind). Files up to 200 MB, room blobs to 768 MB. Plugin properties are sent with any tab in front. `type.create.instanceUid` for objects with no layout instances: the receiver makes the instance with the type's internal creator (found by "wrong plugin type" + "objectinstanceadd") and sets the UID. Created objects take the sender's UID (internal setter found by the loader's `hasOwnProperty("uid")`). Paid hosts turn on Bundle addons before sharing. Project Bar menu labels come from Construct's language strings. **Never call an internal method whose checks are assertions** (they raise the crash dialog even when caught) | Owner: "Fix the gaps" (sync audit) | Animation folders (left: no stable anchors) |
+| D82 | **Supersedes the CI release job (tag → draft Release with Windows + macOS installers).** Releases are made by hand on GitHub with the Windows installer that passed the two-copy regression; CI still builds both installers as artifacts for tags and manual runs. The first public release, 0.4.7, is **Windows only**: macOS waits until it has been run on a Mac. README rewritten for the public (download, getting started, what syncs, privacy, building); version history moved to CHANGELOG.md | Owner: "Mac we'll hold off on for now, just get everything ready to upload and publish" | Keep the CI release job, Windows only (its tag would collide with the hand-made release, and its installer wasn't the one tested) |
 
 Add new decisions with the next unused number. Never silently reverse one; add a new row that supersedes it.
 
@@ -348,7 +349,7 @@ npm run lint
 - **Two collaborators on one PC:** run two copies with separate profiles (config, rooms and Construct sign-in): `CC_PROFILE=testA CC_ALLOW_GUESTS=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223 app/src-tauri/target/debug/construct-collab.exe`, and the same with `testB` / `9224`. `CC_ALLOW_GUESTS=1` lets signed-out editors into rooms you host (testing only).
 - **Driving the app from scripts:** `node tools/cdp.mjs <port> list | eval <urlPart> "<js>" | shot <urlPart> out.png | console <urlPart> [secs]` (Chrome DevTools Protocol into the WebView2 windows). The editor page matches `editor.construct`, the home window `tauri.localhost`.
 - **Headless host:** `node server/dist/cli.js host --name "My game" [--password pw] [--allow-guests]`.
-- **GitHub:** private repo `Keyaankingamer/Construct-Collaborative` (published 2026-11-18 with GitHub Desktop). The command-line git on the owner's PC has **no GitHub credentials** (Desktop keeps its own), so `git push` fails with "repository not found": commit with git, then push from GitHub Desktop (or install the GitHub CLI: `winget install GitHub.cli`, `gh auth login`, `gh auth setup-git`). **Installers:** push a `v*` tag (Desktop pushes annotated tags with the branch) → CI builds Windows + macOS and drafts a Release; or Actions → CI → **Run workflow** (artifacts on the run page). The `check` job runs on every push.
+- **GitHub:** repo `Keyaankingamer/Construct-Collaborative` (published 2026-11-18 with GitHub Desktop; made public by the owner for the 0.4.7 release). The command-line git on the owner's PC has **no GitHub credentials** (Desktop keeps its own), so `git push` fails with "repository not found": commit with git, then push from GitHub Desktop (or install the GitHub CLI: `winget install GitHub.cli`, `gh auth login`, `gh auth setup-git`). **Installers:** a `v*` tag or Actions → CI → **Run workflow** builds Windows + macOS installers as artifacts on the run page. **Releases are made by hand** on the GitHub Releases page with the tested Windows installer (D82). The `check` job runs on every push.
 
 ### Dev loop in a plain browser (no app, e.g. Claude's browser pane)
 The pane blocks `editor.construct.net` → `localhost` entirely (`ERR_BLOCKED_BY_CLIENT`). Inject `app/dist/core.js` via a `blob:` `<script>` with `window.__ccLoopback='host'|'client'` set first: the first tab runs `RoomCore` in-page, other tabs join over `BroadcastChannel`. `window.__constructCollab` exposes `{client, ui, events}`; `Alt+Shift+D` toggles debug logs. Without `__ccLoopback`/`__ccDevRelay` the core does nothing outside the app.
@@ -404,6 +405,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Owner round 15 (0.4.5): Project Bar folders (D80), verified with two copies.
 - [x] Audit gaps (0.4.6, D81): eases, 3D models, file folders, file settings, 200 MB files, plugin properties off-layout and objects with no layout instances, same UIDs, addon bundling, localized Project Bar menus. Verified with two copies except file folders and addon bundling (paid-only).
 - [x] Release regression of 0.4.7 (all two-copy suites on the release build; family-as-folder and Array-as-folder fixed).
+- [x] Public release prep (D82): source checked for private content (none in files or history), README for the public, CHANGELOG.md, user guide brought up to date (invite codes, anyone can add layouts, macOS not released), CI release job removed.
+- [ ] Publish: owner pushes, makes the repo public, and the v0.4.7 release goes out with the Windows installer.
 - [ ] Owner retest of 0.4.7 (audit gaps, round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Folders too since 0.4.5 (D80).
 - [ ] Known limits:
@@ -536,6 +539,19 @@ Answered 2026-11-18 (see §1 "Owner decisions"). New questions:
 Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the host ships as a **Windows exe** plus the npm package (D15); licence **MIT** (owner left it to us, D16). The owner will test everything at the end, so keep building down the list without asking.
 
 ## 10. Handoff log
+
+### 2026-12-04 · Public release prep (Claude Opus 5.5), v0.4.7
+- **Owner:** "Finish the readme… Mac we'll hold off on for now, just get everything ready to upload and publish. Add a release in the github page… Make sure the source is also ready to publish with nothing that shouldn't be public."
+- **Source check:**
+  - tracked files and the whole history: no keys, tokens, passwords or personal paths; no deleted files that held private data; no large blobs;
+  - only example IP addresses in tests and docs;
+  - the commit author email is public once the repo is (owner's choice).
+- **Docs:**
+  - README rewritten for the public;
+  - CHANGELOG.md holds the version history;
+  - user guide: Windows only for now, invite codes first, the guest downloads the host's project, anyone can add layouts.
+- **CI:** the tag-triggered release job is removed (D82).
+- **Code:** unchanged, so the tested 0.4.7 installer stays valid.
 
 ### 2026-11-23 · Release regression (Claude Opus 5.5), v0.4.7
 - **Owner:** "Test first".

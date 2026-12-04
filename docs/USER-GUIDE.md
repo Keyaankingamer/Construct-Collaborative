@@ -5,16 +5,14 @@ Work on one Construct 3 project with up to 5 people at once, Roblox Team Create 
 > Unofficial third-party tool, not affiliated with Scirra. Early version: keep backups of your project (or use Git) while you try it.
 
 ## What you need
-- **Windows 10/11 or macOS 12+.** Install the **Construct Collab** app (one small installer, no admin rights needed on Windows).
+- **Windows 10/11.** (macOS is coming later.) Install the **Construct Collab** app (one small installer, no admin rights needed on Windows).
 - **A Construct 3 account.** You sign in inside the app's Construct window, the same as on the website. Guests can't join, and everyone in a room must have the **same account tier** (all free or all paid).
-- **A way to reach the host's computer:** the same home/office network, or everyone on **Tailscale** or **Radmin VPN** (both free).
-- **The same project** on every computer to start with (from a shared folder, cloud save or Git), opened before or after joining.
+- **A way to reach the host's computer:** usually just the host's **invite code** (works over the internet, no setup). Otherwise, the same home or office network, or everyone on **Tailscale** or **Radmin VPN** (both free).
+- **The project** only on the host's computer: everyone else downloads it when they join.
 
 ## 1. Install
 - **Windows:** run `Construct Collab_<version>_x64-setup.exe`. It isn't code-signed yet, so Windows SmartScreen may warn: click **More info → Run anyway**.
-- **macOS (12 or later, Apple Silicon or Intel):** open the `.dmg` and drag Construct Collab into Applications.
-  - It isn't notarised yet, so the first time: on macOS 14 and earlier, right-click the app → **Open**. On macOS 15 and later, open it once, then go to System Settings → Privacy & Security and click **Open Anyway**.
-  - When asked, allow **incoming connections** (needed to host) and **local network** access (needed to join by address on your network and to see Rooms on your network).
+- **macOS:** not released yet.
 
 Open the app. The **Construct Collab** window asks for your name and colour (what teammates see, separate from your Construct account).
 
@@ -23,14 +21,14 @@ Open the app. The **Construct Collab** window asks for your name and colour (wha
 ## 2. Host a room (one person)
 In the Construct Collab window: **Host a room** → room name, password (recommended) → **Start hosting**. Construct opens.
 
-The window lists your addresses, for example `100.101.102.103 (Tailscale)`, `26.1.2.3 (Radmin VPN)` or `192.168.1.20 (Same network)`. **Copy** the one your teammates can reach and send it to them with the password. Keep the app open while you work; you can close the Construct Collab window (it stays available from the **Collab** pill in Construct).
+The window shows your **invite code** (like CC-7KQ3-M9XD-2F8H-VB4N): send it to your teammates with the password. It works over the internet with no setup. It also lists your addresses, for example `100.101.102.103 (Tailscale)`, `26.1.2.3 (Radmin VPN)` or `192.168.1.20 (Same network)`. **Copy** the one your teammates can reach and send it to them with the password. Keep the app open while you work; you can close the Construct Collab window (it stays available from the **Collab** pill in Construct).
 
 When Windows asks whether to let Construct Collab through the firewall, allow it on **private networks**.
 
 The room is saved on your computer. If you stop hosting (or restart your PC), host again with the **same room name** and everyone carries on where they left off.
 
 ## 3. Join a room (everyone else)
-In the Construct Collab window: **Join a room** → paste the host's address and the password → **Join room**. Construct opens and connects. Your recent addresses are remembered.
+In the Construct Collab window: **Join a room** → paste the host's invite code (or address) and the password → **Join room**. Construct opens and connects. Your recent addresses are remembered.
 
 **Everyone works on the host's project.** When the host opens a project, you get a prompt: **Download & open** (shows size, a time estimate for big projects, then a progress bar with speed and time left), or **Open project manually** if you already have an identical copy. Your currently open project is closed without saving, so save it first if you need it. While you're in a room you can't open other projects (leave the room to do that). When the host adds or renames layouts, event sheets or object types, you'll be offered the updated project ("Get update").
 
@@ -77,7 +75,7 @@ In the Construct Collab window: **Join a room** → paste the host's address and
 - **One stuck change no longer holds up the rest:** if a change can't be applied on your copy, the yellow banner names it and offers **Retry**, and other changes keep arriving.
 - **Fixed:** the editor could crash when a collaborator changed events very quickly.
 
-**0.4.1:** the macOS app.
+**0.4.1:** the macOS app (not released yet; these notes are for when it is).
 - Everything works as on Windows, with Cmd where Windows uses Ctrl.
 - Macs and Windows PCs can share a room.
 - If you host on macOS 12 or 13, keep the Collab window open while you work; it can sit behind other windows. macOS 14 and later keep the room at full speed even when that window is closed.
@@ -132,7 +130,7 @@ Per-person editor preferences (grid, snapping, which layers you hide or lock in 
 - **Previewing syncs everyone first.** When you press **F5**, the **Preview** button, or choose **Menu → Project → Preview** while in a room, Construct Collab collects everyone's latest changes, applies them (briefly opening sheets that had changes waiting), puts you back where you were, then starts the preview. It takes a second or two; if someone doesn't answer in time you'll see a note.
 - **Out-of-sync sheets fix themselves:** if your copy of a sheet differs from others', the host's copy is sent to everyone within a few seconds. You can also click **Resync this sheet** in the room panel.
 - **Deleting objects in a layout:** the app attempts the deletion when that layout is open and you're idle. If it can't confirm the deletion, the red **✕ Deleted by …** box stays and a note tells you to select the object and press **Delete** yourself.
-- **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts:** when the **host** does it, everyone is offered the updated project automatically. When someone else does it, it can't reach the others: ask the host to make that change.
+- **Adding, renaming or deleting layouts, event sheets, object types, families, timelines or flowcharts:** anyone can, and it reaches everyone live (0.4.4).
 - **Rows someone else is editing are locked**: events in the Add condition/action dialogs, and groups, variables, functions and comments being edited. The row is hatched in their colour ("Sam is editing this group") and you can't click, edit or delete it until they're done. When someone drags events to a new place, you see the rows outlined in their colour.
 - **Object settings are locked while someone edits them.** When a teammate changes an object's settings, your properties bar for that object is hatched in their colour until they're done. You can still move its instances around. Plugin values (e.g. Text font and size) sync through the addon. Other properties and variable definitions replay when you're idle; instance edits wait until their layout is open. A banner shows waiting changes; if a change fails, **Retry** keeps its place in the queue. Preview includes these queued settings and reports anything it could not apply. See the testing status above for remaining limits.
 - **Two people dragging the same object:** the last change wins, and you'll see a note when it happens.

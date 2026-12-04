@@ -1,9 +1,9 @@
 name: CI
 
 # check: every push/PR (typecheck, lint, tests, build).
-# app:   Windows + macOS installers. Runs for version tags (v*, also publishes a GitHub Release with
-#        the installers attached) and when started by hand (Actions → CI → Run workflow).
-#        Kept off ordinary pushes because macOS minutes are expensive on private repos.
+# app:   Windows + macOS installers as run artifacts, for version tags (v*) and when started by hand
+#        (Actions → CI → Run workflow). Releases are made by hand with the tested Windows installer
+#        (D82): macOS is on hold until it has been run on a Mac.
 on:
   push:
     branches: [main]
@@ -72,23 +72,3 @@ jobs:
           path: ${{ matrix.out }}
           if-no-files-found: error
 
-  release:
-    needs: app
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: installers
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: installers/*
-          draft: true
-          body: |
-            Construct Collab ${{ github.ref_name }}: live collaboration for the Construct 3 editor (unofficial).
-            - Windows: run the `_x64-setup.exe` (SmartScreen: More info → Run anyway; not code-signed yet).
-            - macOS 12+ (Apple Silicon and Intel, one universal app): open the `.dmg` and drag the app to Applications. It isn't notarised yet, so the first time: right-click it → Open (macOS 14 and earlier), or open it once, then System Settings → Privacy & Security → **Open Anyway** (macOS 15+). Allow incoming connections and local network access when asked (needed to host and to find rooms on your network).
-            See docs/USER-GUIDE.md.
