@@ -406,7 +406,8 @@ Each spike: write a tiny script or addon, record the result in RESEARCH.md §9 (
 - [x] Audit gaps (0.4.6, D81): eases, 3D models, file folders, file settings, 200 MB files, plugin properties off-layout and objects with no layout instances, same UIDs, addon bundling, localized Project Bar menus. Verified with two copies except file folders and addon bundling (paid-only).
 - [x] Release regression of 0.4.7 (all two-copy suites on the release build; family-as-folder and Array-as-folder fixed).
 - [x] Public release prep (D82): source checked for private content (none in files or history), README for the public, CHANGELOG.md, user guide brought up to date (invite codes, anyone can add layouts, macOS not released), CI release job removed.
-- [ ] Publish: owner pushes, makes the repo public, and the v0.4.7 release goes out with the Windows installer.
+- [x] Release v0.4.7 published 2026-12-04 (tag v0.4.7 at ef3ecd1, marked Latest; asset Construct.Collab_0.4.7_x64-setup.exe, sha256 9c45a83e…8fedcf, matches the tested build).
+- [ ] Owner makes the repo public (Settings → General → Change visibility).
 - [ ] Owner retest of 0.4.7 (audit gaps, round 15, round 14, round 13, round 12, round 11, round 10, round 9, round 8, round 7, the 0.3.9 crash, then rounds 6, 5 and 4).
 - [x] ~~Not synced live: hierarchy, meshes, per-instance lock / visibility / instance folders; layouts, event sheets, timelines and flowcharts added or removed by guests~~: all live since 0.4.4 (D75-D77). Folders too since 0.4.5 (D80).
 - [ ] Known limits:
@@ -552,6 +553,7 @@ Answered 2026-11-18 (later): rows others are editing are **blocked** (D14); the 
   - user guide: Windows only for now, invite codes first, the guest downloads the host's project, anyone can add layouts.
 - **CI:** the tag-triggered release job is removed (D82).
 - **Code:** unchanged, so the tested 0.4.7 installer stays valid.
+- **Released:** v0.4.7 published on GitHub (the owner pushed and attached the installer; the asset digest matches the tested build).
 
 ### 2026-11-23 · Release regression (Claude Opus 5.5), v0.4.7
 - **Owner:** "Test first".
